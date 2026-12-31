@@ -1,781 +1,649 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-
-use std::fs::{self, OpenOptions};
-use std::path::{Path, PathBuf};
-use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
-
-use rust_notch::config::{default_app_data_dir, load_config_from_path};
-use rust_notch::core::events::{AppEvent, MediaCommand, TrayCommand, UiAction};
-use rust_notch::core::state::{clamp_shelf_scroll, ActiveTab, NotchPhase, NotchState};
-use rust_notch::platform::drag_drop::{register_drop_target, start_file_drag_out, DropTargetGuard};
-use rust_notch::platform::icons::IconWorker;
-use rust_notch::platform::media::MediaWorker;
-use rust_notch::platform::system::SystemWorker;
-use rust_notch::platform::tray::{
-    is_autostart_enabled, open_config_in_shell, set_autostart_enabled, TrayIcon,
+use kubost::{
+    config::{self, Config},
+    core::{
+        events::{AppEvent, TrayCommand},
+        state::{Mode, Tab, NEVER},
+    },
+    platform::{
+        drag_drop::{register_drop_target, start_file_drag_out, DropTargetGuard},
+        icons::IconWorker,
+        media::MediaWorker,
+        system::{self, MonitorWatch, Status, MONITOR_CHANGED},
+        tray::{self, TrayIcon},
+        window::{self, TRAY_ACTION},
+    },
+    shelf_store::Shelf,
+    ui::{
+        layout::{self, Hit},
+        ribbon::Ribbon,
+        settings_window::{Action, ControlPanel, Page, View},
+    },
 };
-use rust_notch::platform::window::{OverlayWindow, SingleInstanceGuard};
-use rust_notch::shelf_store::ShelfStore;
-use rust_notch::ui::geometry::NotchOutline;
-use rust_notch::ui::layout::{compute_layout, hit_test, HitTarget, LayoutSnapshot};
-use rust_notch::ui::renderer::Renderer;
-use rust_notch::ui::theme::Theme;
-
-use windows::core::Result;
-use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
-use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
-use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetMessageW, PostQuitMessage, TranslateMessage, MSG,
+use std::{
+    path::PathBuf,
+    sync::mpsc,
+    time::{Instant, SystemTime, UNIX_EPOCH},
+};
+use windows::{
+    core::{w, Result},
+    Win32::{
+        Foundation::*,
+        System::SystemServices::{MK_CONTROL, MK_LBUTTON},
+        UI::{
+            Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, SetCapture, VK_ESCAPE},
+            WindowsAndMessaging::*,
+        },
+    },
 };
 
-const DRAG_THRESHOLD_DIP: f32 = 6.0;
-const WORKING_SET_TRIM_COOLDOWN_MS: u64 = 30_000;
-const WM_LBUTTONUP_MSG: usize = 0x0202;
-#[cfg(test)]
-const WM_LBUTTONDBLCLK_MSG: usize = 0x0203;
-const WM_RBUTTONUP_MSG: usize = 0x0205;
-const WM_CONTEXTMENU_MSG: usize = 0x007B;
-
-struct OleGuard;
-
-impl OleGuard {
-    fn init() -> Result<Self> {
-        unsafe { OleInitialize(None)? };
-        Ok(Self)
-    }
+struct Press {
+    target: Hit,
+    start_px: (f32, f32),
+    path: Option<PathBuf>,
+    ctrl: bool,
 }
-
-impl Drop for OleGuard {
-    fn drop(&mut self) {
-        unsafe { OleUninitialize() };
-    }
-}
-
-struct DragOutFlagGuard<'a>(&'a DropTargetGuard);
-
-impl Drop for DragOutFlagGuard<'_> {
-    fn drop(&mut self) {
-        self.0.set_in_drag_out(false);
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TrayMessageAction {
-    ShowMenu,
-    ToggleVisible,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct ActivePress {
-    target: HitTarget,
-    start: (f32, f32),
-}
-
-#[derive(Debug, Default)]
-struct PointerTracker {
-    active_press: Option<ActivePress>,
-}
-
-impl PointerTracker {
-    fn on_down(&mut self, target: Option<HitTarget>, pos: (f32, f32)) {
-        self.active_press = target.map(|t| ActivePress {
-            target: t,
-            start: pos,
-        });
-    }
-
-    fn on_move(&mut self, pos: (f32, f32)) -> Option<usize> {
-        let press = self.active_press?;
-        if let HitTarget::ShelfCard(idx) = press.target {
-            if is_drag_threshold_exceeded(press.start, pos) {
-                self.active_press = None;
-                return Some(idx);
-            }
+impl Press {
+    fn released(self, shelf: &Shelf, hit: Option<Hit>) -> Option<Hit> {
+        if hit != Some(self.target) || self.path.as_ref() != card_path(shelf, self.target) {
+            return None;
         }
-        None
-    }
-
-    fn on_up(&mut self, target: Option<HitTarget>) -> Option<HitTarget> {
-        let press = self.active_press.take()?;
-        (target == Some(press.target)).then_some(press.target)
-    }
-
-    fn clear(&mut self) {
-        self.active_press = None;
+        match self.target {
+            Hit::Card(i) if self.ctrl => Some(Hit::Check(i)),
+            Hit::Card(i) if shelf.selected(i) => None,
+            other => Some(other),
+        }
     }
 }
-
-fn is_drag_threshold_exceeded(start: (f32, f32), current: (f32, f32)) -> bool {
-    if !start.0.is_finite()
-        || !start.1.is_finite()
-        || !current.0.is_finite()
-        || !current.1.is_finite()
-    {
-        return false;
-    }
-    let dx = current.0 - start.0;
-    let dy = current.1 - start.1;
-    dx * dx + dy * dy >= DRAG_THRESHOLD_DIP * DRAG_THRESHOLD_DIP
-}
-
-fn map_click_target_to_event(target: HitTarget, is_selecting: bool) -> Option<AppEvent> {
-    match target {
-        HitTarget::CompactPill => Some(AppEvent::ClickExpand),
-        HitTarget::TabShelf => Some(AppEvent::SelectTab(ActiveTab::Shelf)),
-        HitTarget::TabMusic => Some(AppEvent::SelectTab(ActiveTab::Music)),
-        HitTarget::TabStats => Some(AppEvent::SelectTab(ActiveTab::Stats)),
-        HitTarget::ShelfSelect => Some(AppEvent::ToggleSelectMode),
-        HitTarget::ShelfClear => Some(AppEvent::ClearShelf),
-        HitTarget::ShelfCardRemove(idx) => Some(AppEvent::RemoveShelfItem(idx)),
-        HitTarget::ShelfCard(idx) => is_selecting.then_some(AppEvent::ToggleShelfItemSelect(idx)),
-        HitTarget::MediaPrev => Some(AppEvent::MediaControl(MediaCommand::Previous)),
-        HitTarget::MediaPlayPause => Some(AppEvent::MediaControl(MediaCommand::TogglePlayPause)),
-        HitTarget::MediaNext => Some(AppEvent::MediaControl(MediaCommand::Next)),
-    }
-}
-
-fn classify_tray_message(lparam: usize) -> Option<TrayMessageAction> {
-    match lparam & 0xFFFF {
-        WM_RBUTTONUP_MSG | WM_CONTEXTMENU_MSG => Some(TrayMessageAction::ShowMenu),
-        WM_LBUTTONUP_MSG => Some(TrayMessageAction::ToggleVisible),
+fn card_path(shelf: &Shelf, hit: Hit) -> Option<&PathBuf> {
+    match hit {
+        Hit::Card(i) | Hit::Check(i) | Hit::Remove(i) => shelf.entries.get(i).map(|e| &e.path),
         _ => None,
     }
 }
-
-fn superseded_thumbnail_key(prev: Option<&str>, next: Option<&str>) -> Option<String> {
-    let old = prev?;
-    (next != Some(old)).then(|| old.to_string())
+fn shelf_escape(shelf: &mut Shelf) -> bool {
+    let dismiss = shelf.selection_count() == 0;
+    shelf.deselect_all();
+    dismiss
 }
-
-fn debug_log_path() -> PathBuf {
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        PathBuf::from(local).join("rust-notch").join("debug.log")
-    } else {
-        default_app_data_dir().join("debug.log")
-    }
+struct App {
+    drop_target: DropTargetGuard,
+    icons: IconWorker,
+    media: MediaWorker,
+    watch: MonitorWatch,
+    tray: Option<TrayIcon>,
+    prefs: Option<ControlPanel>,
+    r: Ribbon,
+    dir: PathBuf,
+    autostart: bool,
+    pressed: Option<Press>,
+    escape_down: bool,
+    prune_at: u64,
+    clock_at: u64,
+    taskbar_created: u32,
+    exit: bool,
 }
-
-fn init_debug_logging(enabled: bool) {
-    if !enabled {
-        return;
-    }
-    let path = debug_log_path();
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if let Ok(file) = OpenOptions::new().create(true).append(true).open(&path) {
-        let _ = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_writer(Mutex::new(file))
-            .try_init();
-    }
-}
-
-fn should_trim_working_set(last_trim_ms: Option<u64>, now_ms: u64, is_compact_idle: bool) -> bool {
-    if !is_compact_idle {
-        return false;
-    }
-    match last_trim_ms {
-        None => true,
-        Some(prev) => now_ms.saturating_sub(prev) >= WORKING_SET_TRIM_COOLDOWN_MS,
-    }
-}
-
-fn trim_idle_working_set() {
-    unsafe {
-        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
-    }
-}
-
-struct AppContext<'a> {
-    config_path: &'a Path,
-    start_instant: Instant,
-    canvas_w: f32,
-    scale: f32,
-    state: &'a mut NotchState,
-    window: &'a OverlayWindow,
-    renderer: &'a mut Renderer,
-    tray: &'a TrayIcon,
-    drop_target: &'a DropTargetGuard,
-    icon_worker: &'a IconWorker,
-    media_worker: &'a MediaWorker,
-    system_worker: &'a SystemWorker,
-    stats_active: &'a Arc<AtomicBool>,
-    last_layout: LayoutSnapshot,
-    last_shelf_max_scroll: f32,
-    hovered: Option<HitTarget>,
-    pointer: PointerTracker,
-    last_trim_ms: Option<u64>,
-    needs_idle_trim: bool,
-    dirty: bool,
-    pending_show: bool,
-    should_quit: bool,
-}
-
-impl AppContext<'_> {
-    fn now_ms(&self) -> u64 {
-        self.start_instant.elapsed().as_millis() as u64
-    }
-
-    fn clear_hover(&mut self, mark_dirty: bool) {
-        if self.hovered.take().is_some() {
-            self.renderer.set_hovered(None);
-            if mark_dirty && self.state.phase() != NotchPhase::Hidden {
-                self.dirty = true;
+impl App {
+    fn cancel_press(&mut self) {
+        if self.pressed.take().is_some() {
+            unsafe {
+                let _ = ReleaseCapture();
             }
         }
     }
-
-    fn drain_events(&mut self, rx: &Receiver<AppEvent>) {
-        while !self.should_quit {
-            let Ok(event) = rx.try_recv() else {
-                break;
-            };
-            self.process_event(event);
+    fn save_shelf(&mut self) {
+        // A prune during mouse-down can change Remove into Clear all.
+        if self
+            .pressed
+            .as_ref()
+            .is_some_and(|p| p.target == Hit::RemoveOrClear)
+        {
+            self.cancel_press();
+        }
+        self.r.evict();
+        self.r.dirty = true;
+        self.r.hover = None;
+        if let Some(p) = &mut self.prefs {
+            p.panel.shelf_changed();
+        }
+        if self.r.state.config.persist_shelf {
+            if let Err(e) = self.r.shelf.save(&self.dir) {
+                tracing::error!(%e,"Could not save shelf")
+            }
         }
     }
-
-    fn process_event(&mut self, event: AppEvent) {
+    fn event(&mut self, event: AppEvent, now: u64) -> Result<()> {
         match event {
-            AppEvent::PointerMove { x_dip, y_dip } => {
-                if self.state.phase() == NotchPhase::Hidden {
-                    return;
-                }
-                let hit = hit_test(&self.last_layout, x_dip, y_dip);
-                if hit != self.hovered {
-                    self.hovered = hit;
-                    self.renderer.set_hovered(hit);
-                    self.dirty = true;
-                }
-                if self.state.phase() == NotchPhase::Expanded {
-                    if let Some(idx) = self.pointer.on_move((x_dip, y_dip)) {
-                        self.dispatch_state_event(AppEvent::StartDragShelfItem(idx));
-                        self.dirty = true;
-                    }
-                }
-            }
-            AppEvent::PointerDown { x_dip, y_dip } => {
-                if self.state.phase() == NotchPhase::Hidden {
-                    return;
-                }
-                let hit = hit_test(&self.last_layout, x_dip, y_dip);
-                self.pointer.on_down(hit, (x_dip, y_dip));
-            }
-            AppEvent::PointerUp { x_dip, y_dip } => {
-                if self.state.phase() == NotchPhase::Hidden {
-                    return;
-                }
-                let hit = hit_test(&self.last_layout, x_dip, y_dip);
-                if let Some(clicked_target) = self.pointer.on_up(hit) {
-                    if let Some(mapped) =
-                        map_click_target_to_event(clicked_target, self.state.is_selecting())
-                    {
-                        self.dispatch_state_event(mapped);
-                    }
-                }
-            }
-            AppEvent::TrayMessage(lparam) => match classify_tray_message(lparam) {
-                Some(TrayMessageAction::ShowMenu) => {
-                    let is_visible = self.state.phase() != NotchPhase::Hidden;
-                    if let Some(cmd) = self
-                        .tray
-                        .show_context_menu(is_visible, is_autostart_enabled())
-                    {
-                        self.dispatch_state_event(AppEvent::TrayCommand(cmd));
-                    }
-                }
-                Some(TrayMessageAction::ToggleVisible) => {
-                    self.dispatch_state_event(AppEvent::TrayCommand(TrayCommand::ToggleVisible));
-                }
-                None => {}
-            },
             AppEvent::IconLoaded {
                 path,
                 width,
                 height,
                 bgra,
-            } => {
-                let key = path.to_string_lossy();
-                self.renderer.upload_rgba_bitmap(&key, width, height, &bgra);
-                if key.starts_with("media:thumb:") {
-                    let phase = self.state.phase();
-                    let visible_media = phase == NotchPhase::Compact
-                        || (phase == NotchPhase::Expanded
-                            && self.state.active_tab() == ActiveTab::Music);
-                    if visible_media {
-                        self.dirty = true;
-                    }
-                } else {
-                    self.dispatch_state_event(AppEvent::IconLoaded {
-                        path,
-                        width,
-                        height,
-                        bgra,
-                    });
-                    if self.state.phase() != NotchPhase::Hidden {
-                        self.dirty = true;
+            } => self.r.upload(path, width, height, bgra)?,
+            AppEvent::MediaUpdated(m) => {
+                let old = &self.r.media;
+                if (m.has_session, m.is_playing, &m.title, &m.artist)
+                    != (old.has_session, old.is_playing, &old.title, &old.artist)
+                {
+                    if let Some(p) = &mut self.prefs {
+                        if p.panel.page == Page::Music {
+                            p.panel.invalidate()
+                        }
                     }
                 }
+                self.r.track(now, m);
             }
-            AppEvent::MediaUpdated(media) => {
-                let prev_thumb = self.state.media().thumbnail_key.clone();
-                self.dispatch_state_event(AppEvent::MediaUpdated(media));
-                if let Some(old_key) = superseded_thumbnail_key(
-                    prev_thumb.as_deref(),
-                    self.state.media().thumbnail_key.as_deref(),
-                ) {
-                    self.renderer.remove_bitmap(&old_key);
-                }
+            AppEvent::DragEnter => {
+                self.r.state.drag(true, now);
+                self.r.hover = None;
+                self.r.dirty = true;
             }
-            AppEvent::DisplayChanged { dpi_scale } => {
-                let (w_px, h_px) = self.window.size_px();
-                if let Err(err) = self.renderer.resize(w_px, h_px, dpi_scale) {
-                    tracing::warn!(?err, dpi_scale, "renderer.resize failed on DisplayChanged");
-                }
-                self.dispatch_state_event(AppEvent::DisplayChanged { dpi_scale });
-                if self.state.phase() != NotchPhase::Hidden {
-                    let outline = NotchOutline::from_progress(
-                        self.canvas_w,
-                        self.state.expand_progress(),
-                        self.scale,
-                    );
-                    self.window.apply_outline_region(&outline);
-                    self.dirty = true;
-                }
+            AppEvent::DragLeave => {
+                self.r.state.drag(false, now);
+                self.r.dirty = true;
             }
-            other => {
-                if matches!(
-                    other,
-                    AppEvent::PointerLeave | AppEvent::OutsideClick | AppEvent::DragEnter
-                ) {
-                    self.pointer.clear();
-                    self.clear_hover(true);
-                }
-                self.dispatch_state_event(other);
+            AppEvent::FilesDropped(paths) => {
+                let before = self.r.shelf.entries.len();
+                self.r.shelf.add(paths);
+                let added = &self.r.shelf.entries[before..];
+                self.icons
+                    .request_icons(added.iter().map(|e| e.path.clone()).collect());
+                self.r.shelf.scroll(isize::MAX);
+                self.r.state.drag(false, now);
+                self.save_shelf();
+            }
+        }
+        Ok(())
+    }
+    fn storage_change(&mut self, previous: bool) {
+        let enabled = self.r.state.config.persist_shelf;
+        if previous != enabled {
+            if let Err(e) = self.r.shelf.sync_storage(&self.dir, enabled) {
+                tracing::error!(%e,"Could not switch shelf storage");
+                self.r.state.config.persist_shelf = previous;
             }
         }
     }
-
-    fn dispatch_state_event(&mut self, event: AppEvent) {
-        let prev_phase = self.state.phase();
-        let prev_tab = self.state.active_tab();
-        let prev_progress = self.state.expand_progress();
-        let prev_scroll = self.state.shelf_scroll_y;
-        let prev_selecting = self.state.is_selecting();
-        let prev_drag_hover = self.state.is_drag_hover();
-        let prev_shelf_len = self.state.shelf().entries().len();
-
-        let is_media = matches!(event, AppEvent::MediaUpdated(_));
-        let is_stats = matches!(event, AppEvent::StatsUpdated(_));
-        let is_wheel = matches!(event, AppEvent::MouseWheel { .. });
-        let prev_media = is_media.then(|| self.state.media().clone());
-        let prev_stats = is_stats.then(|| self.state.stats().clone());
-        let force_dirty = matches!(
-            event,
-            AppEvent::ToggleShelfItemSelect(_) | AppEvent::RemoveShelfItem(_)
-        );
-
-        let now_ms = self.now_ms();
-        let actions = self.state.handle_event(event, now_ms);
-        if is_wheel {
-            self.state.shelf_scroll_y =
-                clamp_shelf_scroll(self.state.shelf_scroll_y, self.last_shelf_max_scroll);
+    fn sync_config(&mut self, save: bool) -> Result<()> {
+        let cfg = &self.r.state.config;
+        if save {
+            if let Err(e) = cfg.save(&self.dir) {
+                tracing::error!(%e,"Could not save settings")
+            }
         }
-
-        let phase_changed = self.state.phase() != prev_phase;
-        let visual_changed = phase_changed
-            || self.state.active_tab() != prev_tab
-            || (self.state.expand_progress() - prev_progress).abs() > f32::EPSILON
-            || (self.state.shelf_scroll_y - prev_scroll).abs() > f32::EPSILON
-            || self.state.is_selecting() != prev_selecting
-            || self.state.is_drag_hover() != prev_drag_hover
-            || self.state.shelf().entries().len() != prev_shelf_len
-            || force_dirty
-            || prev_media
-                .as_ref()
-                .is_some_and(|prev| prev != self.state.media())
-            || prev_stats
-                .as_ref()
-                .is_some_and(|prev| prev != self.state.stats());
-
-        if self.state.phase() == NotchPhase::Hidden {
-            self.pointer.clear();
-            self.clear_hover(false);
+        if let Some(p) = &mut self.prefs {
+            p.panel.invalidate();
+        }
+        let scale = self.r.window.scale() * cfg.scale();
+        if scale != self.r.scale {
+            self.r.rebuild(scale)?
+        }
+        self.r.dirty = true;
+        self.clock_at = 0;
+        Ok(())
+    }
+    fn command(&mut self, command: TrayCommand) -> Result<()> {
+        match command {
+            TrayCommand::Exit => self.exit = true,
+            TrayCommand::ToggleVisible => self.r.state.visible ^= true,
+            TrayCommand::OpenShelf => {
+                self.r.state.visible = true;
+                self.r.state.open(Tab::Shelf);
+            }
+            TrayCommand::Settings => {
+                self.r.state.close();
+                self.r.hover = None;
+                if self.prefs.is_none() {
+                    self.prefs = Some(ControlPanel::new()?);
+                }
+                let p = self.prefs.as_mut().unwrap();
+                p.panel.invalidate();
+                unsafe {
+                    let _ = ShowWindow(p.window.hwnd, SW_RESTORE);
+                    let _ = SetForegroundWindow(p.window.hwnd);
+                }
+            }
+            TrayCommand::ToggleAutostart => {
+                if tray::set_autostart_enabled(!self.autostart).is_ok() {
+                    self.autostart = !self.autostart;
+                }
+                self.sync_config(false)?;
+            }
+            TrayCommand::Fullscreen => {
+                self.r.state.config.hide_in_fullscreen ^= true;
+                self.sync_config(true)?;
+            }
+            TrayCommand::Reload => {
+                self.autostart = tray::is_autostart_enabled();
+                let previous = self.r.state.config.persist_shelf;
+                self.r.state.config = Config::load(&self.dir);
+                self.storage_change(previous);
+                self.sync_config(false)?;
+            }
+        }
+        Ok(())
+    }
+    fn settings_event(&mut self, m: &MSG, now: u64) -> Result<()> {
+        let Some(p) = &mut self.prefs else {
+            return Ok(());
+        };
+        if m.hwnd != p.window.hwnd {
+            return Ok(());
+        }
+        match m.message {
+            window::CLOSE => {
+                self.prefs = None;
+                self.r.request_trim(now);
+            }
+            window::DISPLAY => p.panel.invalidate(),
+            WM_LBUTTONUP => {
+                let (x, y) = window::cursor(m.lParam, p.window.scale());
+                let previous = self.r.state.config.persist_shelf;
+                let action = p.panel.click(
+                    &mut self.r.state.config,
+                    self.r.shelf.entries.len(),
+                    now,
+                    x,
+                    y,
+                );
+                match action {
+                    Action::Change | Action::Reset => {
+                        if action == Action::Reset && self.autostart {
+                            self.command(TrayCommand::ToggleAutostart)?;
+                        }
+                        self.storage_change(previous);
+                        self.sync_config(true)?;
+                    }
+                    Action::Startup => self.command(TrayCommand::ToggleAutostart)?,
+                    Action::Clear => {
+                        self.r.shelf = Shelf::default();
+                        self.save_shelf();
+                    }
+                    Action::Folder => window::launch(&self.dir, false),
+                    Action::ConfigFile => window::launch(&self.dir.join("config.toml"), false),
+                    Action::None => {}
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    fn click(&mut self, hit: Hit, now: u64) -> Result<()> {
+        match hit {
+            Hit::Compact => self.r.state.open(if self.r.state.playing {
+                Tab::Music
+            } else {
+                self.r.state.tab
+            }),
+            Hit::Tab(tab) => {
+                self.r.state.open(tab);
+                self.r.shelf.armed_until = None;
+            }
+            Hit::Gear => self.command(TrayCommand::Settings)?,
+            Hit::SelectAll => self.r.shelf.toggle_select_all(),
+            Hit::Check(i) => self.r.shelf.toggle_select(i),
+            Hit::RemoveOrClear => {
+                if self.r.shelf.remove_or_clear(now) {
+                    self.save_shelf();
+                }
+            }
+            Hit::Remove(i) => {
+                self.r.shelf.remove(i);
+                self.save_shelf();
+            }
+            Hit::Card(i) => {
+                if let Some(e) = self.r.shelf.entries.get(i) {
+                    window::launch(&e.path, false)
+                }
+            }
+            Hit::Control(c) => {
+                if self.r.media.has_session {
+                    self.media.send_command(c)
+                }
+            }
+        }
+        self.r.dirty = true;
+        Ok(())
+    }
+    fn pointer(&mut self, m: &MSG, now: u64) -> Result<()> {
+        if self.r.state.hidden() {
+            return Ok(());
+        }
+        let pos_px = window::cursor(m.lParam, 1.);
+        let (x, y) = (pos_px.0 / self.r.scale, pos_px.1 / self.r.scale);
+        let hit = if let Mode::Expanded(tab) = self.r.state.mode {
+            layout::hit(tab, self.r.shelf.first, self.r.shelf.entries.len(), x, y)
         } else {
-            if phase_changed && self.state.phase() == NotchPhase::Compact {
-                self.needs_idle_trim = true;
+            Some(Hit::Compact)
+        };
+        match m.message {
+            WM_MOUSEMOVE => {
+                self.r.window.track();
+                self.r.state.over(now);
+                if self.r.hover != hit {
+                    self.r.hover = hit;
+                    self.r.dirty = true;
+                }
+                if m.wParam.0 & MK_LBUTTON.0 as usize == 0 {
+                    self.cancel_press();
+                }
+                if let Some(Press {
+                    target: Hit::Card(_),
+                    start_px,
+                    path,
+                    ..
+                }) = &self.pressed
+                {
+                    if dragged(*start_px, pos_px) {
+                        let anchor = path.clone();
+                        self.cancel_press();
+                        if self.r.shelf.prune() {
+                            self.save_shelf();
+                        }
+                        // Check the original card identity after pruning. A shifted index
+                        // must never start a transfer of a neighboring file.
+                        if let Some(path) = anchor {
+                            if let Some(index) =
+                                self.r.shelf.entries.iter().position(|e| e.path == path)
+                            {
+                                let paths = self.r.shelf.drag_paths(index);
+                                if !paths.is_empty() {
+                                    self.drop_target.set_in_drag_out(true);
+                                    let _ = start_file_drag_out(&paths);
+                                    self.drop_target.set_in_drag_out(false);
+                                }
+                            }
+                        }
+                        self.r.state.leave(now);
+                        self.r.hover = None;
+                        self.r.dirty = true;
+                    }
+                }
             }
-            if visual_changed {
-                self.dirty = true;
+            WM_LBUTTONDOWN => {
+                self.pressed = hit.map(|h| Press {
+                    target: h,
+                    start_px: pos_px,
+                    path: card_path(&self.r.shelf, h).cloned(),
+                    ctrl: m.wParam.0 & MK_CONTROL.0 as usize != 0,
+                });
+                if self.pressed.is_some() {
+                    unsafe {
+                        SetCapture(self.r.window.hwnd);
+                    }
+                }
             }
+            WM_LBUTTONUP => {
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                if let Some(action) = self
+                    .pressed
+                    .take()
+                    .and_then(|p| p.released(&self.r.shelf, hit))
+                {
+                    self.click(action, now)?
+                }
+            }
+            WM_RBUTTONUP => {
+                if let Some(Hit::Card(i)) = hit {
+                    window::launch(&self.r.shelf.entries[i].path, true)
+                }
+            }
+            _ => {}
         }
-
-        self.execute_actions(actions);
+        Ok(())
     }
-
-    fn execute_actions(&mut self, actions: Vec<UiAction>) {
-        for action in actions {
-            match action {
-                UiAction::LoadShelfIcons(paths) => {
-                    self.icon_worker.request_icons(paths);
-                }
-                UiAction::StartDragOut(paths) => {
-                    self.window.set_raw_input_enabled(false);
-                    self.drop_target.set_in_drag_out(true);
-                    let drag_guard = DragOutFlagGuard(self.drop_target);
-                    if let Err(err) = start_file_drag_out(&paths) {
-                        tracing::warn!(?err, "start_file_drag_out failed");
-                    }
-                    drop(drag_guard);
-                    self.window
-                        .set_raw_input_enabled(self.state.raw_input_should_be_active());
-                    self.clear_hover(true);
-                    self.dirty = true;
-                }
-                UiAction::SendMediaCommand(cmd) => {
-                    self.media_worker.send_command(cmd);
-                }
-                UiAction::ToggleRawInput(enabled) => {
-                    self.window.set_raw_input_enabled(enabled);
-                }
-                UiAction::SetWindowVisible(visible) => {
-                    if visible {
-                        self.pending_show = true;
-                        self.dirty = true;
-                    } else {
-                        self.pending_show = false;
-                        self.window.set_frame_timer(false);
-                        self.window.set_visible(false);
-                        self.dirty = false;
-                    }
-                }
-                UiAction::SetStatsActive(active) => {
-                    self.stats_active.store(active, Ordering::Release);
-                    if active {
-                        self.system_worker.wake_stats();
-                    }
-                }
-                UiAction::PersistShelf => {
-                    if let Err(err) = self.state.shelf().save_atomic() {
-                        tracing::warn!(?err, "failed to persist shelf.json");
-                    }
-                }
-                UiAction::OpenConfig => {
-                    open_config_in_shell(self.config_path);
-                }
-                UiAction::ToggleAutostart => {
-                    let next = !is_autostart_enabled();
-                    if let Err(err) = set_autostart_enabled(next) {
-                        tracing::warn!(enabled = next, ?err, "failed to toggle Windows autostart");
-                    }
-                }
-                UiAction::Exit => {
-                    self.should_quit = true;
-                    unsafe { PostQuitMessage(0) };
-                    break;
+    fn message(&mut self, m: MSG, now: u64) -> Result<()> {
+        if m.hwnd != self.r.window.hwnd {
+            return self.settings_event(&m, now);
+        }
+        match m.message {
+            window::CLOSE => self.exit = true,
+            window::SYSTEM => self.clock_at = 0,
+            window::DISPLAY => {
+                self.r.window.place(self.r.scale)?;
+                self.sync_config(false)?;
+                self.r.state.fullscreen = system::detect_primary_fullscreen(m.hwnd);
+            }
+            window::THEME => {
+                if let Some(t) = &mut self.tray {
+                    t.refresh();
                 }
             }
+            MONITOR_CHANGED => {
+                self.watch.refresh();
+                self.r.state.fullscreen = system::detect_primary_fullscreen(m.hwnd);
+            }
+            TRAY_ACTION => match m.lParam.0 as u32 & 0xffff {
+                WM_LBUTTONUP => self.command(TrayCommand::ToggleVisible)?,
+                WM_RBUTTONUP | WM_CONTEXTMENU => {
+                    if let Some(cmd) = self.tray.as_ref().and_then(|t| {
+                        t.show_context_menu(
+                            self.r.state.visible,
+                            self.autostart,
+                            self.r.state.config.hide_in_fullscreen,
+                        )
+                    }) {
+                        self.command(cmd)?
+                    }
+                }
+                _ => {}
+            },
+            WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP | WM_MOUSEMOVE => self.pointer(&m, now)?,
+            window::LEAVE => {
+                self.r.state.leave(now);
+                self.r.hover = None;
+                self.r.dirty = true;
+            }
+            WM_MOUSEWHEEL if self.r.state.mode == Mode::Expanded(Tab::Shelf) => {
+                let delta = (m.wParam.0 >> 16) as i16;
+                self.r.shelf.scroll(-delta.signum() as isize);
+                self.r.hover = None;
+                self.cancel_press();
+                self.r.dirty = true;
+            }
+            id if id == self.taskbar_created => {
+                self.tray = None;
+                self.tray = TrayIcon::create(m.hwnd).ok();
+            }
+            _ => {}
         }
+        Ok(())
     }
-
-    fn sync_frame(&mut self) {
-        self.window
-            .set_frame_timer(self.state.needs_animation_tick());
-        if self.state.phase() == NotchPhase::Hidden {
-            self.dirty = false;
-            return;
-        }
-        if self.dirty {
-            let outline = NotchOutline::from_progress(
-                self.canvas_w,
-                self.state.expand_progress(),
-                self.scale,
-            );
-            self.last_layout = compute_layout(self.state, &outline, self.scale);
-            if self.state.phase() == NotchPhase::Expanded
-                && self.state.active_tab() == ActiveTab::Shelf
-                && self.last_layout.body_clip.w > 0.0
-                && self.last_layout.body_clip.h > 0.0
-            {
-                self.last_shelf_max_scroll =
-                    (self.last_layout.shelf_content_height - self.last_layout.body_clip.h).max(0.0);
-                self.state.shelf_scroll_y =
-                    clamp_shelf_scroll(self.state.shelf_scroll_y, self.last_shelf_max_scroll);
-            }
-            self.window.apply_outline_region(&outline);
-            if let Err(err) = self
-                .renderer
-                .render(self.state, &outline, &self.last_layout)
-            {
-                tracing::warn!(?err, "renderer.render failed");
-            }
-            self.dirty = false;
-        }
-        if self.pending_show {
-            self.window.set_visible(true);
-            self.pending_show = false;
-        }
-        let is_compact_idle =
-            self.state.phase() == NotchPhase::Compact && !self.state.needs_animation_tick();
-        if self.needs_idle_trim && is_compact_idle {
-            let now_ms = self.now_ms();
-            if should_trim_working_set(self.last_trim_ms, now_ms, is_compact_idle) {
-                trim_idle_working_set();
-                self.last_trim_ms = Some(now_ms);
-                self.needs_idle_trim = false;
+    fn update(&mut self, now: u64) -> Result<u64> {
+        let mut due = NEVER;
+        // Explorer may still be starting at sign-in. TaskbarCreated can
+        // also arrive before the notification area accepts additions.
+        if self.tray.is_none() {
+            self.tray = TrayIcon::create(self.r.window.hwnd).ok();
+            if self.tray.is_none() {
+                due = now + 2500;
             }
         }
+        if self.watch.fallback_needed() {
+            self.r.state.fullscreen = system::detect_primary_fullscreen(self.r.window.hwnd);
+            due = due.min(now + 1000);
+        }
+        let hidden = self.r.state.hidden();
+        let live_preview = self
+            .prefs
+            .as_ref()
+            .is_some_and(|p| p.panel.page == Page::Appearance);
+        if !hidden || live_preview {
+            if now >= self.clock_at || (!hidden && self.r.state.mode == Mode::Hidden) {
+                let (status, delay) = Status::sample();
+                if status != self.r.status && live_preview {
+                    if let Some(p) = &mut self.prefs {
+                        p.panel.invalidate();
+                    }
+                }
+                self.r.set_status(now, status);
+                self.clock_at = now + delay;
+            }
+            due = due.min(self.clock_at);
+        }
+        if !hidden {
+            if self.r.state.mode == Mode::Expanded(Tab::Shelf) && !self.r.state.dragging {
+                // WS_EX_NOACTIVATE keeps the current app focused. Inspect just Escape
+                // while the shelf is open, without registering a system-wide hotkey.
+                let down = unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) } < 0;
+                if down && !self.escape_down {
+                    self.cancel_press();
+                    if shelf_escape(&mut self.r.shelf) {
+                        self.r.state.close();
+                        self.r.hover = None;
+                    }
+                    self.r.dirty = true;
+                }
+                self.escape_down = down;
+                due = due.min(now + 40);
+                if now >= self.prune_at {
+                    if self.r.shelf.prune() {
+                        self.save_shelf();
+                    }
+                    self.prune_at = now + 2000;
+                }
+            } else {
+                self.prune_at = 0;
+                self.escape_down = false;
+            }
+        }
+        if let Some(p) = &mut self.prefs {
+            due = due.min(p.update(&View::new(&self.r, self.autostart), now)?);
+        }
+        let idle = if self.r.state.hidden() {
+            0
+        } else {
+            system::idle_ms()
+        };
+        Ok(due.min(self.r.advance(now, idle)?))
     }
 }
-
+fn dragged(a: (f32, f32), b: (f32, f32)) -> bool {
+    (b.0 - a.0).hypot(b.1 - a.1) > 5.
+}
 fn run() -> Result<()> {
-    // Drop order (LIFO) is critical:
-    // workers -> drop_target -> tray -> renderer -> window -> ole_guard -> instance_guard.
-    let Some(_instance_guard) = SingleInstanceGuard::acquire() else {
+    let Some(_instance) = window::Instance::acquire()? else {
         return Ok(());
     };
-
-    let app_data_dir = default_app_data_dir();
-    let config_path = app_data_dir.join("config.toml");
-    let config_outcome = load_config_from_path(&config_path);
-    init_debug_logging(config_outcome.config.debug_log);
-    if let Some(warning) = config_outcome.parse_warning {
-        tracing::warn!("{warning}");
-    }
-
-    let shelf_path = app_data_dir.join("shelf.json");
-    let (shelf_store, shelf_warning) = ShelfStore::load_and_prune(&shelf_path);
-    if let Some(warning) = shelf_warning {
-        tracing::warn!("{warning}");
-    }
-
-    let scale = config_outcome.config.scale;
-    let hide_in_fullscreen = Arc::new(AtomicBool::new(config_outcome.config.hide_in_fullscreen));
-    let stats_active = Arc::new(AtomicBool::new(false));
-    let mut state = NotchState::new(config_outcome.config, shelf_store);
-
-    let _ole_guard = OleGuard::init()?;
-
-    let (tx, rx) = mpsc::channel::<AppEvent>();
-    let canvas_w = Theme::MAX_CANVAS_W * scale;
-    let canvas_h = Theme::MAX_CANVAS_H * scale;
-    let window = OverlayWindow::create(tx.clone(), canvas_w, canvas_h)?;
-    let (w_px, h_px) = window.size_px();
-    let mut renderer = Renderer::new(window.hwnd(), w_px, h_px, window.dpi_scale())?;
-    let tray = TrayIcon::create(window.hwnd())?;
-    let drop_target = register_drop_target(window.hwnd(), tx.clone())?;
-
-    let icon_worker = IconWorker::spawn(window.hwnd(), tx.clone());
-    let media_worker = MediaWorker::spawn(window.hwnd(), tx.clone());
-    let system_worker = SystemWorker::spawn(
-        window.hwnd(),
-        tx,
-        Arc::clone(&stats_active),
-        hide_in_fullscreen,
-    );
-
-    let mut ctx = AppContext {
-        config_path: &config_path,
-        start_instant: Instant::now(),
-        canvas_w,
-        scale,
-        state: &mut state,
-        window: &window,
-        renderer: &mut renderer,
-        tray: &tray,
-        drop_target: &drop_target,
-        icon_worker: &icon_worker,
-        media_worker: &media_worker,
-        system_worker: &system_worker,
-        stats_active: &stats_active,
-        last_layout: LayoutSnapshot::default(),
-        last_shelf_max_scroll: 0.0,
-        hovered: None,
-        pointer: PointerTracker::default(),
-        last_trim_ms: None,
-        needs_idle_trim: true,
-        dirty: true,
-        pending_show: true,
-        should_quit: false,
-    };
-
-    ctx.dispatch_state_event(AppEvent::DisplayChanged {
-        dpi_scale: window.dpi_scale(),
+    let _ole = window::Ole::init()?;
+    let dir = config::directory().map_err(|_| windows::core::Error::from_hresult(E_FAIL))?;
+    let cfg = Config::load(&dir);
+    let scale = cfg.scale() * window::dpi();
+    let (status, clock_at) = Status::sample();
+    let seed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos() as u64;
+    let shelf = Shelf::restore(&dir, cfg.persist_shelf).unwrap_or_else(|e| {
+        tracing::error!(%e,"Could not remove saved shelf");
+        Shelf::default()
     });
-    ctx.drain_events(&rx);
-    ctx.sync_frame();
-
-    let mut msg = MSG::default();
+    let mut r = Ribbon::create(cfg, status, shelf, seed, scale, false)?;
+    let hwnd = r.window.hwnd;
+    let (tx, rx) = mpsc::channel();
+    let icons = IconWorker::spawn(hwnd, tx.clone());
+    icons.request_icons(r.shelf.entries.iter().map(|e| e.path.clone()).collect());
+    r.state.fullscreen = system::detect_primary_fullscreen(hwnd);
+    let mut app = App {
+        drop_target: register_drop_target(hwnd, tx.clone())?,
+        icons,
+        media: MediaWorker::spawn(hwnd, tx),
+        watch: MonitorWatch::new(hwnd),
+        tray: TrayIcon::create(hwnd).ok(),
+        prefs: None,
+        r,
+        dir,
+        autostart: tray::is_autostart_enabled(),
+        pressed: None,
+        escape_down: false,
+        prune_at: 0,
+        clock_at,
+        taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
+        exit: false,
+    };
+    let start = Instant::now();
+    let now = || start.elapsed().as_millis() as u64;
     loop {
-        let status = unsafe { GetMessageW(&mut msg, None, 0, 0) };
-        if status.0 <= 0 {
-            break;
+        while let Ok(e) = rx.try_recv() {
+            app.event(e, now())?;
         }
+        let due = app.update(now())?;
+        window::schedule(hwnd, now(), due);
+        let mut msg = MSG::default();
         unsafe {
+            if GetMessageW(&mut msg, None, 0, 0).0 <= 0 {
+                break;
+            }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        ctx.drain_events(&rx);
-        if ctx.should_quit {
+        app.message(msg, now())?;
+        if app.exit {
             break;
         }
-        ctx.sync_frame();
     }
-
     Ok(())
 }
-
-fn main() -> ExitCode {
-    if let Err(err) = run() {
-        tracing::error!(?err, "rust-notch exited with error");
-        return ExitCode::FAILURE;
+fn main() -> Result<()> {
+    if cfg!(debug_assertions) {
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .init();
     }
-    ExitCode::SUCCESS
+    run()
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
-    fn drag_threshold_requires_6_dip_displacement_and_guards_non_finite() {
-        assert!(!is_drag_threshold_exceeded((10.0, 10.0), (15.9, 10.0)));
-        assert!(is_drag_threshold_exceeded((10.0, 10.0), (16.0, 10.0)));
-        assert!(is_drag_threshold_exceeded((0.0, 0.0), (4.5, 4.5))); // hypot ~= 6.36
-        assert!(!is_drag_threshold_exceeded((0.0, 0.0), (f32::NAN, 100.0)));
-        assert!(!is_drag_threshold_exceeded(
-            (0.0, 0.0),
-            (f32::INFINITY, 0.0)
-        ));
+    fn escape_deselects_before_dismissing() {
+        let mut shelf = Shelf::default();
+        shelf.entries.push(kubost::shelf_store::Entry {
+            path: "sample.txt".into(),
+            label: "Sample".into(),
+            size: "1 KB".into(),
+        });
+        shelf.select_all();
+        assert!(!shelf_escape(&mut shelf));
+        assert_eq!(shelf.selection_count(), 0);
+        assert!(shelf_escape(&mut shelf));
+        assert_eq!(shelf.entries.len(), 1);
     }
-
     #[test]
-    fn click_target_mapping_covers_all_targets_and_select_mode() {
-        assert_eq!(
-            map_click_target_to_event(HitTarget::CompactPill, false),
-            Some(AppEvent::ClickExpand)
-        );
-        assert_eq!(
-            map_click_target_to_event(HitTarget::TabShelf, false),
-            Some(AppEvent::SelectTab(ActiveTab::Shelf))
-        );
-        assert_eq!(
-            map_click_target_to_event(HitTarget::TabMusic, false),
-            Some(AppEvent::SelectTab(ActiveTab::Music))
-        );
-        assert_eq!(
-            map_click_target_to_event(HitTarget::TabStats, false),
-            Some(AppEvent::SelectTab(ActiveTab::Stats))
-        );
-        assert_eq!(
-            map_click_target_to_event(HitTarget::ShelfSelect, false),
-            Some(AppEvent::ToggleSelectMode)
-        );
-        assert_eq!(
-            map_click_target_to_event(HitTarget::ShelfClear, false),
-            Some(AppEvent::ClearShelf)
-        );
-        assert_eq!(
-            map_click_target_to_event(HitTarget::ShelfCardRemove(2), false),
-            Some(AppEvent::RemoveShelfItem(2))
-        );
-        assert_eq!(
-            map_click_target_to_event(HitTarget::ShelfCard(3), false),
-            None
-        );
-        assert_eq!(
-            map_click_target_to_event(HitTarget::ShelfCard(3), true),
-            Some(AppEvent::ToggleShelfItemSelect(3))
-        );
-        assert_eq!(
-            map_click_target_to_event(HitTarget::MediaPrev, false),
-            Some(AppEvent::MediaControl(MediaCommand::Previous))
-        );
-        assert_eq!(
-            map_click_target_to_event(HitTarget::MediaPlayPause, false),
-            Some(AppEvent::MediaControl(MediaCommand::TogglePlayPause))
-        );
-        assert_eq!(
-            map_click_target_to_event(HitTarget::MediaNext, false),
-            Some(AppEvent::MediaControl(MediaCommand::Next))
-        );
+    fn drag_uses_physical_pixel_threshold() {
+        assert!(!dragged((101., 43.), (104., 47.)));
+        assert!(!dragged((101., 43.), (106., 43.)));
+        assert!(dragged((101., 43.), (106., 44.)));
     }
-
     #[test]
-    fn tray_message_classifier_handles_menu_toggle_and_ignored_messages() {
-        assert_eq!(
-            classify_tray_message(WM_RBUTTONUP_MSG),
-            Some(TrayMessageAction::ShowMenu)
-        );
-        assert_eq!(
-            classify_tray_message(WM_CONTEXTMENU_MSG),
-            Some(TrayMessageAction::ShowMenu)
-        );
-        assert_eq!(
-            classify_tray_message(0x0001_0205),
-            Some(TrayMessageAction::ShowMenu)
-        );
-        assert_eq!(
-            classify_tray_message(WM_LBUTTONUP_MSG),
-            Some(TrayMessageAction::ToggleVisible)
-        );
-        assert_eq!(classify_tray_message(WM_LBUTTONDBLCLK_MSG), None);
-        assert_eq!(classify_tray_message(0x0200), None); // WM_MOUSEMOVE
-    }
-
-    #[test]
-    fn superseded_thumbnail_key_returns_old_only_when_replaced_or_cleared() {
-        assert_eq!(
-            superseded_thumbnail_key(Some("media:thumb:1"), Some("media:thumb:2")),
-            Some("media:thumb:1".to_string())
-        );
-        assert_eq!(
-            superseded_thumbnail_key(Some("media:thumb:1"), None),
-            Some("media:thumb:1".to_string())
-        );
-        assert_eq!(
-            superseded_thumbnail_key(Some("media:thumb:1"), Some("media:thumb:1")),
-            None
-        );
-        assert_eq!(superseded_thumbnail_key(None, Some("media:thumb:1")), None);
-        assert_eq!(superseded_thumbnail_key(None, None), None);
-    }
-
-    #[test]
-    fn pointer_tracker_distinguishes_click_cancel_and_shelf_card_drag() {
-        let mut tracker = PointerTracker::default();
-
-        // Matching down/up yields click.
-        tracker.on_down(Some(HitTarget::TabMusic), (50.0, 20.0));
-        assert_eq!(tracker.on_move((80.0, 20.0)), None);
-        assert_eq!(
-            tracker.on_up(Some(HitTarget::TabMusic)),
-            Some(HitTarget::TabMusic)
-        );
-
-        // Sliding onto a different target cancels the click.
-        tracker.on_down(Some(HitTarget::TabMusic), (50.0, 20.0));
-        assert_eq!(tracker.on_up(Some(HitTarget::TabStats)), None);
-
-        // ShelfCard dragged >= 6 DIPs triggers drag-out and consumes the active press.
-        tracker.on_down(Some(HitTarget::ShelfCard(1)), (100.0, 100.0));
-        assert_eq!(tracker.on_move((104.0, 100.0)), None);
-        assert_eq!(tracker.on_move((106.0, 100.0)), Some(1));
-        assert_eq!(tracker.on_move((120.0, 100.0)), None);
-        assert_eq!(tracker.on_up(Some(HitTarget::ShelfCard(1))), None);
-    }
-
-    #[test]
-    fn working_set_trim_throttles_to_30s_and_requires_compact_idle() {
-        assert!(!should_trim_working_set(None, 0, false));
-        assert!(should_trim_working_set(None, 0, true));
-        assert!(!should_trim_working_set(Some(1_000), 29_999, true));
-        assert!(!should_trim_working_set(Some(1_000), 30_999, true));
-        assert!(should_trim_working_set(Some(1_000), 31_000, true));
-        assert!(!should_trim_working_set(Some(1_000), 60_000, false));
+    fn ctrl_click_and_checkbox_never_open_a_card_or_a_shifted_path() {
+        let mut shelf = Shelf::default();
+        for label in ["A", "B"] {
+            shelf.entries.push(kubost::shelf_store::Entry {
+                path: label.into(),
+                label: label.into(),
+                size: "1 KB".into(),
+            });
+        }
+        let click = |shelf: &Shelf, target, ctrl| {
+            Press {
+                target,
+                start_px: (50., 90.),
+                path: Some("A".into()),
+                ctrl,
+            }
+            .released(shelf, Some(target))
+        };
+        assert_eq!(click(&shelf, Hit::Check(0), false), Some(Hit::Check(0)));
+        assert_eq!(click(&shelf, Hit::Card(0), true), Some(Hit::Check(0)));
+        assert_eq!(click(&shelf, Hit::Card(0), false), Some(Hit::Card(0)));
+        shelf.toggle_select(0);
+        assert_eq!(click(&shelf, Hit::Card(0), false), None);
+        assert_eq!(click(&shelf, Hit::Card(0), true), Some(Hit::Check(0)));
+        shelf.remove(0);
+        assert_eq!(click(&shelf, Hit::Card(0), false), None);
+        assert_eq!(click(&shelf, Hit::Remove(0), false), None);
     }
 }

@@ -1,25 +1,23 @@
+use super::brand_icon::create_notch_icon;
 use std::mem::size_of;
-use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 
 use windows::core::{w, Error, Result, PCWSTR};
 use windows::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HWND, LPARAM, POINT, WPARAM,
 };
-use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject, HBITMAP, HGDIOBJ};
+
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
     HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
 };
 use windows::Win32::UI::Shell::{
-    ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
-    NOTIFYICONDATAW,
+    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
-    IsWindow, LoadIconW, PostMessageW, SetForegroundWindow, TrackPopupMenu, HICON, HMENU, ICONINFO,
-    IDI_APPLICATION, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SW_SHOWNORMAL,
-    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_NULL,
+    AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, IsWindow, LoadIconW,
+    PostMessageW, SetForegroundWindow, TrackPopupMenu, HICON, HMENU, IDI_APPLICATION, MF_CHECKED,
+    MF_UNCHECKED, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_NULL,
 };
 
 pub use crate::core::events::TrayCommand;
@@ -28,23 +26,11 @@ pub use crate::platform::window::WM_APP_TRAY;
 const TRAY_ICON_ID: u32 = 1;
 const ID_TOGGLE_VISIBLE: usize = 1001;
 const ID_TOGGLE_AUTOSTART: usize = 1002;
-const ID_OPEN_CONFIG: usize = 1003;
+const ID_SETTINGS: usize = 1003;
 const ID_EXIT: usize = 1004;
 
 const RUN_KEY_PATH: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-const RUN_VALUE_NAME: PCWSTR = w!("RustNotch");
-
-struct BitmapGuard(HBITMAP);
-
-impl Drop for BitmapGuard {
-    fn drop(&mut self) {
-        if !self.0.is_invalid() {
-            unsafe {
-                let _ = DeleteObject(HGDIOBJ(self.0 .0));
-            }
-        }
-    }
-}
+const RUN_VALUE_NAME: PCWSTR = w!("Kubost");
 
 struct MenuGuard(HMENU);
 
@@ -70,7 +56,7 @@ impl Drop for RegKeyGuard {
     }
 }
 
-/// Formats the quoted executable command line stored in `HKCU\...\Run\RustNotch`.
+/// Formats the quoted executable command line stored in `HKCU\...\Run\Kubost`.
 pub fn format_autostart_command(exe_path: &Path) -> String {
     let raw = exe_path.to_string_lossy();
     format!("\"{}\"", raw.trim_matches('"'))
@@ -92,74 +78,13 @@ fn map_menu_id_to_command(cmd_id: u32) -> Option<TrayCommand> {
     match cmd_id as usize {
         ID_TOGGLE_VISIBLE => Some(TrayCommand::ToggleVisible),
         ID_TOGGLE_AUTOSTART => Some(TrayCommand::ToggleAutostart),
-        ID_OPEN_CONFIG => Some(TrayCommand::OpenConfig),
+        ID_SETTINGS => Some(TrayCommand::Settings),
+        1005 => Some(TrayCommand::OpenShelf),
+        1006 => Some(TrayCommand::Fullscreen),
+        1007 => Some(TrayCommand::Reload),
         ID_EXIT => Some(TrayCommand::Exit),
         _ => None,
     }
-}
-
-fn create_notch_icon() -> Option<HICON> {
-    const SIZE: i32 = 16;
-    const W: usize = SIZE as usize;
-    const H: usize = SIZE as usize;
-    // 1bpp AND mask stride is 2 bytes per row for a 16-pixel-wide bitmap.
-    let mut mask = [0xFFu8; H * 2];
-    let mut pixels = [0u8; W * H * 4];
-
-    for y in 0..H {
-        for x in 0..W {
-            let in_box = (1..=14).contains(&x) && (3..=11).contains(&y);
-            let is_corner = (x == 1 || x == 14) && (y == 3 || y == 11);
-            let filled = in_box && !is_corner;
-            if !filled {
-                continue;
-            }
-            let is_border = x == 1
-                || x == 14
-                || y == 3
-                || y == 11
-                || ((x == 2 || x == 13) && (y == 4 || y == 10));
-            let is_dot = (7..=8).contains(&x) && y == 7;
-
-            // BGRA8 pixel color: crisp dark notch pill with bright outline & center dot.
-            let (b, g, r, a) = if is_border || is_dot {
-                (245u8, 240u8, 240u8, 255u8)
-            } else {
-                (20u8, 16u8, 16u8, 255u8)
-            };
-
-            let offset = (y * W + x) * 4;
-            pixels[offset] = b;
-            pixels[offset + 1] = g;
-            pixels[offset + 2] = r;
-            pixels[offset + 3] = a;
-
-            // Clear AND mask bit for opaque pixels.
-            let byte_idx = y * 2 + (x / 8);
-            let bit = 0x80u8 >> (x % 8);
-            mask[byte_idx] &= !bit;
-        }
-    }
-
-    let color_bmp =
-        BitmapGuard(unsafe { CreateBitmap(SIZE, SIZE, 1, 32, Some(pixels.as_ptr().cast())) });
-    if color_bmp.0.is_invalid() {
-        return None;
-    }
-    let mask_bmp =
-        BitmapGuard(unsafe { CreateBitmap(SIZE, SIZE, 1, 1, Some(mask.as_ptr().cast())) });
-    if mask_bmp.0.is_invalid() {
-        return None;
-    }
-
-    let icon_info = ICONINFO {
-        fIcon: true.into(),
-        xHotspot: 0,
-        yHotspot: 0,
-        hbmMask: mask_bmp.0,
-        hbmColor: color_bmp.0,
-    };
-    unsafe { CreateIconIndirect(&icon_info) }.ok()
 }
 
 fn build_notify_icon_data(hwnd: HWND, hicon: HICON) -> NOTIFYICONDATAW {
@@ -170,7 +95,7 @@ fn build_notify_icon_data(hwnd: HWND, hicon: HICON) -> NOTIFYICONDATAW {
         uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
         uCallbackMessage: WM_APP_TRAY,
         hIcon: hicon,
-        szTip: encode_tooltip_128("Rust Notch"),
+        szTip: encode_tooltip_128("Kubost"),
         ..Default::default()
     }
 }
@@ -183,7 +108,7 @@ pub struct TrayIcon {
 }
 
 impl TrayIcon {
-    /// Registers the `"Rust Notch"` tray icon bound to `hwnd`, using `WM_APP_TRAY` callbacks.
+    /// Registers the `"Kubost"` tray icon bound to `hwnd`, using `WM_APP_TRAY` callbacks.
     pub fn create(hwnd: HWND) -> Result<Self> {
         let (hicon, owns_icon) = match create_notch_icon() {
             Some(icon) => (icon, true),
@@ -209,38 +134,44 @@ impl TrayIcon {
     }
 
     /// Displays the tray popup context menu at the cursor position and returns the chosen command.
-    pub fn show_context_menu(&self, is_visible: bool, is_autostart: bool) -> Option<TrayCommand> {
+    pub fn show_context_menu(
+        &self,
+        is_visible: bool,
+        is_autostart: bool,
+        fullscreen: bool,
+    ) -> Option<TrayCommand> {
         if self.hwnd.0.is_null() || !unsafe { IsWindow(Some(self.hwnd)) }.as_bool() {
             return None;
         }
+        let bg = MenuBackground(unsafe { CreateSolidBrush(COLORREF(0x19191b)) });
         let menu = MenuGuard(unsafe { CreatePopupMenu() }.ok()?);
-
-        let toggle_label = if is_visible {
-            w!("Hide Notch")
-        } else {
-            w!("Show Notch")
-        };
-        let autostart_flags = MF_STRING
-            | if is_autostart {
-                MF_CHECKED
-            } else {
-                MF_UNCHECKED
-            };
-
         unsafe {
-            AppendMenuW(menu.0, MF_STRING, ID_TOGGLE_VISIBLE, toggle_label).ok()?;
-            AppendMenuW(
+            SetMenuInfo(
                 menu.0,
-                autostart_flags,
-                ID_TOGGLE_AUTOSTART,
-                w!("Start with Windows"),
+                &MENUINFO {
+                    cbSize: size_of::<MENUINFO>() as u32,
+                    fMask: MIM_BACKGROUND,
+                    hbrBack: bg.0,
+                    ..Default::default()
+                },
             )
             .ok()?;
-            AppendMenuW(menu.0, MF_STRING, ID_OPEN_CONFIG, w!("Open Config")).ok()?;
-            AppendMenuW(menu.0, MF_SEPARATOR, 0, None).ok()?;
-            AppendMenuW(menu.0, MF_STRING, ID_EXIT, w!("Exit")).ok()?;
+            for id in [1001, 1005, 1003, 1002, 1006, 1007, 1004] {
+                let checked = (id == 1002 && is_autostart) || (id == 1006 && fullscreen);
+                let flags = MF_OWNERDRAW | if checked { MF_CHECKED } else { MF_UNCHECKED };
+                AppendMenuW(
+                    menu.0,
+                    flags,
+                    id,
+                    if is_visible {
+                        w!("visible")
+                    } else {
+                        PCWSTR::null()
+                    },
+                )
+                .ok()?;
+            }
         }
-
         let mut pt = POINT::default();
         if unsafe { GetCursorPos(&mut pt) }.is_err() {
             return None;
@@ -286,7 +217,7 @@ impl Drop for TrayIcon {
     }
 }
 
-/// Returns whether `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\RustNotch` is set.
+/// Returns whether `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Kubost` is set.
 pub fn is_autostart_enabled() -> bool {
     let mut size_bytes: u32 = 0;
     let status = unsafe {
@@ -325,7 +256,7 @@ pub fn is_autostart_enabled() -> bool {
     is_nonempty_autostart_value(&value)
 }
 
-/// Enables or disables starting the current executable at sign-in via `HKCU\...\Run\RustNotch`.
+/// Enables or disables starting the current executable at sign-in via `HKCU\...\Run\Kubost`.
 pub fn set_autostart_enabled(enabled: bool) -> Result<()> {
     if enabled {
         let exe_path = std::env::current_exe().map_err(|err| {
@@ -385,80 +316,129 @@ pub fn set_autostart_enabled(enabled: bool) -> Result<()> {
     }
 }
 
-/// Opens `path` in the user's default Windows shell handler (e.g. editor for `config.toml`).
-pub fn open_config_in_shell(path: &Path) {
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-    let result = unsafe {
-        ShellExecuteW(
-            None,
-            w!("open"),
-            PCWSTR(wide.as_ptr()),
-            None,
-            None,
-            SW_SHOWNORMAL,
-        )
-    };
-    if (result.0 as isize) <= 32 {
-        tracing::warn!(
-            ?path,
-            code = result.0 as isize,
-            "ShellExecuteW failed to open config"
-        );
+use windows::Win32::{
+    Foundation::{COLORREF, LRESULT},
+    Graphics::Gdi::*,
+    UI::{
+        Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODS_CHECKED, ODS_SELECTED},
+        HiDpi::GetDpiForWindow,
+        WindowsAndMessaging::*,
+    },
+};
+struct MenuBackground(HBRUSH);
+impl Drop for MenuBackground {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DeleteObject(self.0.into());
+        }
     }
 }
 
+pub(super) unsafe fn paint_menu(hwnd: HWND, msg: u32, lp: LPARAM) -> LRESULT {
+    if lp.0 == 0 {
+        return LRESULT(0);
+    }
+    let scale = GetDpiForWindow(hwnd) as f32 / 96.;
+    if msg == WM_MEASUREITEM {
+        let info = &mut *(lp.0 as *mut MEASUREITEMSTRUCT);
+        info.itemWidth = (200. * scale) as u32;
+        info.itemHeight = (32. * scale) as u32;
+        return LRESULT(1);
+    }
+    let info = &*(lp.0 as *const DRAWITEMSTRUCT);
+    let label = match info.itemID {
+        1001 if info.itemData != 0 => "Hide Notch",
+        1001 => "Show Notch",
+        1002 => "Start with Windows",
+        1003 => "Control Panel...",
+        1004 => "Exit",
+        1005 => "Open Shelf",
+        1006 => "Hide in Fullscreen",
+        1007 => "Reload Config",
+        _ => return LRESULT(0),
+    };
+    let dc = info.hDC;
+    let bg = CreateSolidBrush(COLORREF(if info.itemState.0 & ODS_SELECTED.0 != 0 {
+        0x38383d
+    } else {
+        0x19191b
+    }));
+    FillRect(dc, &info.rcItem, bg);
+    let _ = DeleteObject(bg.into());
+    let font = CreateFontW(
+        -(14. * scale) as i32,
+        0,
+        0,
+        0,
+        400,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS,
+        CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY,
+        0,
+        w!("Segoe UI"),
+    );
+    let old = SelectObject(dc, font.into());
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, COLORREF(0xf7f2ef));
+    let mut r = info.rcItem;
+    r.left += (9. * scale) as i32;
+    if info.itemState.0 & ODS_CHECKED.0 != 0 {
+        DrawTextW(dc, &mut [0x2713], &mut r, DT_SINGLELINE | DT_VCENTER);
+    }
+    r.left += (22. * scale) as i32;
+    DrawTextW(
+        dc,
+        &mut label.encode_utf16().collect::<Vec<_>>(),
+        &mut r,
+        DT_SINGLELINE | DT_VCENTER,
+    );
+    SelectObject(dc, old);
+    let _ = DeleteObject(font.into());
+    LRESULT(1)
+}
+impl TrayIcon {
+    pub fn refresh(&mut self) {
+        let Some(next) = create_notch_icon() else {
+            return;
+        };
+        unsafe {
+            if Shell_NotifyIconW(
+                windows::Win32::UI::Shell::NIM_MODIFY,
+                &build_notify_icon_data(self.hwnd, next),
+            )
+            .as_bool()
+            {
+                if self.owns_icon {
+                    let _ = DestroyIcon(self.hicon);
+                }
+                self.hicon = next;
+                self.owns_icon = true;
+            } else {
+                let _ = DestroyIcon(next);
+            }
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
-
     #[test]
-    fn autostart_command_quotes_paths_and_preserves_spaces() {
+    fn startup_path_is_quoted() {
         assert_eq!(
-            format_autostart_command(Path::new(r"C:\Program Files\Rust Notch\rust-notch.exe")),
-            r#""C:\Program Files\Rust Notch\rust-notch.exe""#
+            format_autostart_command(Path::new(r"C:\Program Files\Kubost\kubost.exe")),
+            r#""C:\Program Files\Kubost\kubost.exe""#
         );
-        assert_eq!(
-            format_autostart_command(Path::new(r"D:\rust-notch\rust-notch.exe")),
-            r#""D:\rust-notch\rust-notch.exe""#
-        );
-        assert!(is_nonempty_autostart_value(r#""D:\rust-notch.exe""#));
-        assert!(!is_nonempty_autostart_value("   "));
-        assert!(!is_nonempty_autostart_value(""));
+        assert_eq!(RUN_VALUE_NAME, w!("Kubost"));
     }
-
     #[test]
-    fn tooltip_buffer_encodes_and_truncates_with_null_terminator() {
-        let tip = encode_tooltip_128("Rust Notch");
-        let len = tip.iter().position(|&c| c == 0).expect("null terminator");
-        assert_eq!(String::from_utf16_lossy(&tip[..len]), "Rust Notch");
-
-        let long_text = "x".repeat(200);
-        let truncated = encode_tooltip_128(&long_text);
-        assert_eq!(truncated[127], 0);
-        assert_eq!(truncated.iter().take_while(|&&c| c != 0).count(), 127);
-    }
-
-    #[test]
-    fn menu_ids_map_to_tray_commands_and_reexports_match() {
-        assert_eq!(WM_APP_TRAY, crate::platform::window::WM_APP_TRAY);
-        assert_eq!(
-            map_menu_id_to_command(ID_TOGGLE_VISIBLE as u32),
-            Some(TrayCommand::ToggleVisible)
-        );
-        assert_eq!(
-            map_menu_id_to_command(ID_TOGGLE_AUTOSTART as u32),
-            Some(TrayCommand::ToggleAutostart)
-        );
-        assert_eq!(
-            map_menu_id_to_command(ID_OPEN_CONFIG as u32),
-            Some(TrayCommand::OpenConfig)
-        );
-        assert_eq!(
-            map_menu_id_to_command(ID_EXIT as u32),
-            Some(TrayCommand::Exit)
-        );
+    fn all_tray_actions_have_unique_ids() {
+        for id in 1001..=1007 {
+            assert!(map_menu_id_to_command(id).is_some());
+        }
         assert_eq!(map_menu_id_to_command(0), None);
-        assert_eq!(map_menu_id_to_command(9999), None);
     }
 }

@@ -1,0 +1,60 @@
+# Implementation and validation
+
+## Delivery sequence
+
+1. Establish the Kubost package, locked native dependencies, icon resources, Windows build and local data formats.
+2. Specify separate motif and power deadlines with injected time and deterministic seeds. Check the 20% and 10% boundaries, completion, replug, pause and interrupted transitions.
+3. Connect the Win32 dispatcher, DirectComposition target, Direct2D shell and shared layout. Exercise drawing with WARP.
+4. Integrate foreground geometry, current-session SMTC events, bounded decoding and Shell image extraction.
+5. Connect Select all, Ctrl+click and ordered multi-path OLE transfer. Check single and batch removal, Escape, the Control Panel and the tray. Validate teardown and temporary-file cleanup.
+6. Run the [contributor gates](../CONTRIBUTING.md) and inspect isolated captures before review.
+
+## Acceptance checks
+
+- Verify the Beveled Diving Ribbon on the Horizon Power Edge at 0, 8, 18, 20, 50, 60, 85 and 100 percent. Test both joins, signed symmetry, 79.2° bounds, shell containment and a monotonic taper from 2.2 DIP to zero. Inspect the opacity fade on both curved tips. Compare rendered clock pixels between levels to catch any battery label on the notch.
+- Check Kubo’s startup, three gestures and sleep against deterministic timestamps. Rotate through 360° to test the wall mapping, foreshortening, quarter-turn symmetry and visor culling at 0.15. Check warning lids, charging smiles, crown color and sleep lines. Verify that the power expression adds no deadline.
+- Round-trip `hover_delay_ms`, `power_animations` and `persist_shelf` with temporary files. Check the retired percentage key, invalid delays, disabled motion and switching storage in both directions.
+- Test all five Control Panel pages with WARP. Check that every target is disjoint, each preview changes on selection, the two confirmations are independent and deadlines stop at rest.
+
+## Brand assets
+
+Run `cargo run --offline --release --example brand --target-dir target/phase1-release` after changing Kubo’s icon geometry. Keep the SVG shield and Control Panel emblems in sync. Compare the paired visors across all seven sizes and check the 16 and 20 px tray cutouts at actual size. Rebuild the release executable and inspect resource group 101 and its referenced icon payloads. Verify light and dark tray contrast.
+
+## Isolated probe
+
+From the repository root in PowerShell, run the following after the normal release build.
+
+```powershell
+cargo build --offline --release --example probe --target-dir target/phase1-release
+.\tools\verify.ps1
+```
+
+The script prints a temporary output directory. The capture process creates synthetic files in a disposable directory, decodes Shell icons and draws a generated landscape as album art. The numbered PNGs and `kubo-*` frames come from the application’s own render targets at 2× on a neutral matte. The `detail-*` PNGs redraw the same scenes with WARP at 6× for inspection. Tray PNGs show the native DIB on synthetic backgrounds. No desktop pixels are captured.
+
+| Captures | Review |
+| --- | --- |
+| 01–05 | Boot line, unfolding cube, blink, hop, glance, centered clock and 60% ribbon |
+| 06–13 | Surge, full shimmer and rest, 20% boundary and both warnings at peak and rest |
+| 14–21 | Prism, Orbit and Silk at rest and in motion, tinted warnings |
+| kubo-* | Rest, glance, blink, turn, double blink, charging, full, low, critical and sleep |
+| detail-* | Both diving tips at 8%, 18%, 60% and 100%, sweep around the corners and all ten Kubo poses |
+| 23–27 | Media lip, album tint, timeline, missing art, missing session and empty Shelf |
+| 28–32 | Select all, partial and full selection, confirmation, separated corner controls and drop highlight |
+| 33–35 | Precision Micro-Ticks with no battery percentage text |
+| 36–40 | General, Appearance with Kubo, Music, Shelf and About with the unified mark |
+| 41–43 | Additional Orbit, Silk and Minimal preview states |
+| tray-* | Light and dark tray marks at 16, 20 and 32 px |
+
+A fresh process creates a noninteractive offscreen window with the production ribbon, OLE target, icon worker, device, timer and message pump. It reads the idle API but substitutes deterministic ages for the state transitions. A fixed seed leaves enough rest for five-second samples of Active, charging, full, low, Prism, Orbit, Silk, Kubo asleep and hidden states. The critical state has a three-second sample to fit between its 4.5-second warning deadlines. Fullscreen is simulated by setting the state input. The process does not install a tray icon, access sign-in settings, inspect live sessions or load roaming data.
+
+The harness reports process CPU deltas from GetProcessTimes, presentation and message counts, working set and private resident pages via QueryWorkingSet. It checks for browser runtime child processes scoped to the probe PID. DXGI reports process-local and non-local video memory during 50 expand/collapse cycles with four selected cards and changing album art. The harness checks the image count on every cycle and after clearing. Four target rebuilds exercise scale changes. Five Control Panel lifetimes exercise all pages on native targets. Verify the target count returns to baseline and each window is destroyed. Measure five seconds soon after closing, let the 30-second working-set cooldown elapse on the live message pump, then measure five more seconds after returning to active utility. Report both working sets. The probe exits by itself, releasing its windows, COM objects and threads.
+
+Interpret CPU zero at the operating system counter’s resolution. A single scheduler quantum can change a short sample. Record nonzero readings and redraw counts. Working-set results include the application’s normal post-settle trim and exclude live provider services. Compare GPU allocations after warm-up rather than requiring identical byte counts on every driver.
+
+### Extended GPU check
+
+Run `.\target\phase1-release\release\examples\probe.exe --gpu` for a longer stress pass. It omits the quiet samples and Control Panel teardown check, cycles the populated panel 120 times, discards all images, then samples DXGI again after six seconds on the same device. This separates application cache counts from driver-reported allocations.
+
+## Integration review
+
+In a disposable Windows account, check real player session changes, a browser download that exposes a local file, Explorer copy/link drops, display hot-plug, notification-area restart, sign-in registration and fullscreen transitions on both monitors. The synthetic harness cannot establish compatibility with each receiver or player.

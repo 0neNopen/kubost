@@ -1,777 +1,598 @@
-use crate::config::AppConfig;
-use crate::core::animation::Spring1D;
-use crate::core::events::{AppEvent, TrayCommand, UiAction};
-use crate::shelf_store::ShelfStore;
+//! The UI owns one state machine. All times are monotonic milliseconds.
+use super::{
+    color::{mix, Rgb, NEUTRAL},
+    motif::{self, Pose, Scheduler},
+    power::{Effect, Power},
+};
+use crate::config::{Config, IdleStyle};
 
-const DEFAULT_TICK_DT_SECS: f32 = 1.0 / 60.0;
-
-/// Clamps a shelf scroll offset to `0.0..=max_scroll`, guarding non-finite values.
-pub fn clamp_shelf_scroll(scroll_y: f32, max_scroll: f32) -> f32 {
-    let safe_max = if max_scroll.is_finite() {
-        max_scroll.max(0.0)
-    } else {
-        0.0
-    };
-    if !scroll_y.is_finite() {
-        0.0
-    } else {
-        scroll_y.clamp(0.0, safe_max)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ActiveTab {
-    #[default]
-    Shelf,
-    Music,
-    Stats,
-}
-
-impl ActiveTab {
-    pub fn from_config_str(value: &str) -> Self {
-        if value.eq_ignore_ascii_case("music") {
-            Self::Music
-        } else if value.eq_ignore_ascii_case("stats") {
-            Self::Stats
-        } else {
-            Self::Shelf
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NotchPhase {
-    Hidden,
-    Compact,
-    Expanded,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub const BOOT: u64 = 1350;
+pub const NEVER: u64 = u64::MAX;
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct MediaState {
     pub title: String,
     pub artist: String,
-    pub source_app: String,
     pub is_playing: bool,
     pub has_session: bool,
     pub thumbnail_key: Option<String>,
+    pub timeline: Option<(u64, u64)>,
 }
-
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct StatsState {
-    pub cpu_percent: f32,
-    pub ram_percent: f32,
-    pub ram_used_gb: f32,
-    pub ram_total_gb: f32,
-    pub battery_percent: Option<u8>,
-    pub is_charging: bool,
-    pub clock_text: String,
-    pub date_text: String,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tab {
+    #[default]
+    Shelf,
+    Music,
 }
-
-/// Pure, Win32-free state machine controlling notch lifecycle, tabs, timers, and shelf actions.
-#[derive(Debug, Clone)]
-pub struct NotchState {
-    pub shelf_scroll_y: f32,
-    config: AppConfig,
-    shelf: ShelfStore,
-    media: MediaState,
-    stats: StatsState,
-    phase: NotchPhase,
-    active_tab: ActiveTab,
-    expand_spring: Spring1D,
-    pending_hover_since: Option<u64>,
-    pending_collapse_since: Option<u64>,
-    pointer_inside: bool,
-    is_drag_hover: bool,
-    is_selecting: bool,
-    is_fullscreen: bool,
-    user_hidden: bool,
-    icons_requested: bool,
-    last_tick_ms: Option<u64>,
-    raw_input_active: bool,
-    stats_active: bool,
-    window_visible: bool,
-    dpi_scale: f32,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Boot,
+    Active,
+    Idle,
+    DeepIdle,
+    Media,
+    Expanded(Tab),
+    Hidden,
 }
-
-impl NotchState {
-    pub fn new(config: AppConfig, shelf: ShelfStore) -> Self {
-        let active_tab = ActiveTab::from_config_str(&config.default_tab);
+#[derive(Debug, Clone, PartialEq)]
+pub struct Frame {
+    pub w: f32,
+    pub h: f32,
+    pub slide: f32,
+    pub panel: f32,
+    pub companion: f32,
+    pub style: IdleStyle,
+    pub sleep: f32,
+    pub pose: Pose,
+    pub sweep: f32,
+    pub edge_opacity: f32,
+    pub media: f32,
+    pub bars: [f32; 3],
+    pub tint: Rgb,
+    pub wash: f32,
+    pub power: Effect,
+}
+#[derive(Clone, Copy)]
+struct Spring {
+    from: f32,
+    to: f32,
+    since: u64,
+}
+impl Spring {
+    fn new(value: f32) -> Self {
         Self {
-            shelf_scroll_y: 0.0,
+            from: value,
+            to: value,
+            since: 0,
+        }
+    }
+    fn at(self, now: u64, duration: u64) -> f32 {
+        let dt = now.saturating_sub(self.since);
+        if dt >= duration || self.from == self.to {
+            return self.to;
+        }
+        let x = dt as f32 * 9.0 / duration as f32;
+        self.to + (self.from - self.to) * (1. + x) * (-x).exp()
+    }
+    fn drive(&mut self, value: f32, now: u64, duration: u64, due: &mut u64) -> f32 {
+        if self.to != value {
+            self.from = self.at(now, duration);
+            self.since = now;
+            self.to = value;
+        }
+        let x = self.at(now, duration);
+        if x != value {
+            *due = (*due).min(now + 16)
+        }
+        x
+    }
+}
+pub struct State {
+    pub config: Config,
+    pub mode: Mode,
+    pub tab: Tab,
+    pub dragging: bool,
+    pub fullscreen: bool,
+    pub visible: bool,
+    pub playing: bool,
+    pub accent: Rgb,
+    pub next: u64,
+    expanded: bool,
+    hover: bool,
+    dwell: u64,
+    leave: u64,
+    hold: u64,
+    power: Power,
+    scheduler: Scheduler,
+    show: Spring,
+    wide: Spring,
+    companion: Spring,
+    sleep: Spring,
+    media: Spring,
+    bars: Spring,
+    wash: Spring,
+    tint: [Spring; 3],
+}
+fn flag(value: bool) -> f32 {
+    if value {
+        1.
+    } else {
+        0.
+    }
+}
+impl State {
+    pub fn new(config: Config, seed: u64) -> Self {
+        let zero = Spring::new(0.);
+        Self {
+            mode: Mode::Boot,
+            tab: Tab::Shelf,
+            dragging: false,
+            fullscreen: false,
+            visible: true,
+            playing: false,
+            accent: NEUTRAL,
+            next: 0,
+            expanded: false,
+            hover: false,
+            dwell: NEVER,
+            leave: NEVER,
+            hold: 0,
+            power: Power::default(),
+            scheduler: Scheduler::new(seed),
+            show: Spring::new(1.),
+            wide: zero,
+            companion: Spring::new(flag(config.idle_style != IdleStyle::Minimal)),
+            sleep: zero,
+            media: zero,
+            bars: zero,
+            wash: zero,
+            tint: NEUTRAL.map(Spring::new),
             config,
-            shelf,
-            media: MediaState::default(),
-            stats: StatsState::default(),
-            phase: NotchPhase::Compact,
-            active_tab,
-            expand_spring: Spring1D::new(0.0),
-            pending_hover_since: None,
-            pending_collapse_since: None,
-            pointer_inside: false,
-            is_drag_hover: false,
-            is_selecting: false,
-            is_fullscreen: false,
-            user_hidden: false,
-            icons_requested: false,
-            last_tick_ms: None,
-            raw_input_active: false,
-            stats_active: false,
-            window_visible: true,
-            dpi_scale: 1.0,
         }
     }
-
-    pub fn handle_event(&mut self, event: AppEvent, now_ms: u64) -> Vec<UiAction> {
-        let mut actions = Vec::new();
-        let mut tick_dt_secs: Option<f32> = None;
-
-        match event {
-            AppEvent::PointerEnter => {
-                self.pointer_inside = true;
-                self.pending_collapse_since = None;
-                if self.phase == NotchPhase::Compact && self.pending_hover_since.is_none() {
-                    if self.config.hover_delay_ms == 0 {
-                        self.phase = NotchPhase::Expanded;
-                    } else {
-                        self.pending_hover_since = Some(now_ms);
-                    }
-                }
-            }
-            AppEvent::PointerMove { .. }
-            | AppEvent::PointerDown { .. }
-            | AppEvent::PointerUp { .. }
-            | AppEvent::TrayMessage(_) => {}
-            AppEvent::PointerLeave => {
-                self.pointer_inside = false;
-                self.pending_hover_since = None;
-                if self.phase == NotchPhase::Expanded
-                    && !self.is_drag_hover
-                    && self.pending_collapse_since.is_none()
-                {
-                    self.pending_collapse_since = Some(now_ms);
-                }
-            }
-            AppEvent::MouseWheel { delta_y } => {
-                if self.phase == NotchPhase::Expanded && self.active_tab == ActiveTab::Shelf {
-                    let next = self.shelf_scroll_y - delta_y;
-                    self.shelf_scroll_y = if next.is_finite() { next.max(0.0) } else { 0.0 };
-                }
-            }
-            AppEvent::OutsideClick => {
-                if self.phase == NotchPhase::Expanded && !self.is_drag_hover {
-                    self.pending_hover_since = None;
-                    self.pending_collapse_since = None;
-                    self.phase = NotchPhase::Compact;
-                }
-            }
-            AppEvent::DragEnter => {
-                if self.phase != NotchPhase::Hidden {
-                    self.is_drag_hover = true;
-                    self.pending_hover_since = None;
-                    self.pending_collapse_since = None;
-                    self.phase = NotchPhase::Expanded;
-                    self.active_tab = ActiveTab::Shelf;
-                }
-            }
-            AppEvent::DragLeave => {
-                self.is_drag_hover = false;
-                if self.phase == NotchPhase::Expanded && !self.pointer_inside {
-                    self.pending_collapse_since = Some(now_ms);
-                }
-            }
-            AppEvent::FilesDropped(paths) => {
-                self.is_drag_hover = false;
-                if self.phase != NotchPhase::Hidden {
-                    let added = self.shelf.add_paths(&paths);
-                    if !added.is_empty() {
-                        actions.push(UiAction::PersistShelf);
-                        if self.phase == NotchPhase::Expanded && self.active_tab == ActiveTab::Shelf
-                        {
-                            if self.icons_requested {
-                                actions.push(UiAction::LoadShelfIcons(added));
-                            }
-                        } else {
-                            self.icons_requested = false;
-                        }
-                    }
-                    if self.phase == NotchPhase::Expanded && !self.pointer_inside {
-                        self.pending_collapse_since = Some(now_ms);
-                    }
-                }
-            }
-            AppEvent::IconLoaded { path, .. } => {
-                self.shelf.mark_icon_loaded(&path);
-            }
-            AppEvent::MediaUpdated(media) => {
-                self.media = media;
-            }
-            AppEvent::StatsUpdated(stats) => {
-                self.stats = stats;
-            }
-            AppEvent::FullscreenChanged(is_fs) => {
-                self.is_fullscreen = is_fs;
-                self.apply_visibility_policy();
-            }
-            AppEvent::DisplayChanged { dpi_scale } => {
-                self.dpi_scale = dpi_scale;
-            }
-            AppEvent::TrayCommand(cmd) => match cmd {
-                TrayCommand::ToggleVisible => {
-                    self.user_hidden = !self.user_hidden;
-                    self.apply_visibility_policy();
-                }
-                TrayCommand::ToggleAutostart => actions.push(UiAction::ToggleAutostart),
-                TrayCommand::OpenConfig => actions.push(UiAction::OpenConfig),
-                TrayCommand::Exit => actions.push(UiAction::Exit),
-            },
-            AppEvent::SelectTab(tab) => {
-                self.active_tab = tab;
-            }
-            AppEvent::ClickExpand => {
-                if self.phase == NotchPhase::Compact {
-                    self.pending_hover_since = None;
-                    self.pending_collapse_since = None;
-                    self.phase = NotchPhase::Expanded;
-                }
-            }
-            AppEvent::ToggleSelectMode => {
-                self.is_selecting = !self.is_selecting;
-                if !self.is_selecting {
-                    self.shelf.clear_selection();
-                }
-            }
-            AppEvent::ClearShelf => {
-                if !self.shelf.entries().is_empty() {
-                    self.shelf.clear();
-                    self.shelf_scroll_y = 0.0;
-                    self.is_selecting = false;
-                    self.icons_requested = false;
-                    actions.push(UiAction::PersistShelf);
-                }
-            }
-            AppEvent::RemoveShelfItem(idx) => {
-                if idx < self.shelf.entries().len() {
-                    self.shelf.remove_at(idx);
-                    if self.shelf.entries().is_empty() {
-                        self.shelf_scroll_y = 0.0;
-                        self.is_selecting = false;
-                        self.icons_requested = false;
-                    }
-                    actions.push(UiAction::PersistShelf);
-                }
-            }
-            AppEvent::ToggleShelfItemSelect(idx) => {
-                self.shelf.toggle_select(idx);
-            }
-            AppEvent::StartDragShelfItem(idx) => {
-                let paths = self.shelf.paths_for_drag(idx);
-                if !paths.is_empty() {
-                    actions.push(UiAction::StartDragOut(paths));
-                }
-            }
-            AppEvent::MediaControl(cmd) => {
-                actions.push(UiAction::SendMediaCommand(cmd));
-            }
-            AppEvent::Tick => {
-                let dt_secs = match self.last_tick_ms {
-                    Some(prev) => now_ms.saturating_sub(prev) as f32 / 1000.0,
-                    None => DEFAULT_TICK_DT_SECS,
-                };
-                self.last_tick_ms = Some(now_ms);
-                tick_dt_secs = Some(dt_secs);
-
-                if self.phase == NotchPhase::Compact {
-                    if let Some(since) = self.pending_hover_since {
-                        if now_ms.saturating_sub(since) >= self.config.hover_delay_ms {
-                            self.pending_hover_since = None;
-                            self.phase = NotchPhase::Expanded;
-                        }
-                    }
-                } else if self.phase == NotchPhase::Expanded && !self.is_drag_hover {
-                    if let Some(since) = self.pending_collapse_since {
-                        if now_ms.saturating_sub(since) >= self.config.collapse_delay_ms {
-                            self.pending_collapse_since = None;
-                            self.phase = NotchPhase::Compact;
-                        }
-                    }
-                }
-            }
+    pub fn playback(&mut self, now: u64, playing: bool) {
+        if self.playing && !playing {
+            self.hold = now + 3000;
         }
-
-        self.sync_side_effects(&mut actions);
-
-        if let Some(dt_secs) = tick_dt_secs {
-            self.expand_spring.step(dt_secs);
-        }
-
-        actions
+        self.next = 0;
+        self.playing = playing;
     }
-
-    fn apply_visibility_policy(&mut self) {
-        let should_hide =
-            self.user_hidden || (self.config.hide_in_fullscreen && self.is_fullscreen);
-        if should_hide {
-            self.phase = NotchPhase::Hidden;
-            self.pending_hover_since = None;
-            self.pending_collapse_since = None;
-            self.is_drag_hover = false;
-            self.pointer_inside = false;
-            self.expand_spring = Spring1D::new(0.0);
-        } else if self.phase == NotchPhase::Hidden {
-            self.phase = NotchPhase::Compact;
+    pub fn battery(&mut self, now: u64, level: Option<u8>, plugged: bool) {
+        self.power.observe(now, level, plugged);
+        self.next = 0;
+    }
+    pub fn over(&mut self, now: u64) {
+        if !self.hover && !self.expanded {
+            self.dwell = now + u64::from(self.config.hover_delay_ms)
+        }
+        self.next = 0;
+        self.hover = true;
+        self.leave = NEVER;
+    }
+    pub fn leave(&mut self, now: u64) {
+        self.hover = false;
+        self.dwell = NEVER;
+        if self.expanded && !self.dragging {
+            self.leave = now + 330
         }
     }
-
-    fn sync_side_effects(&mut self, actions: &mut Vec<UiAction>) {
-        let should_show = self.phase != NotchPhase::Hidden;
-        if should_show != self.window_visible {
-            self.window_visible = should_show;
-            actions.push(UiAction::SetWindowVisible(should_show));
-        }
-
-        let should_raw = self.raw_input_should_be_active();
-        if should_raw != self.raw_input_active {
-            self.raw_input_active = should_raw;
-            actions.push(UiAction::ToggleRawInput(should_raw));
-        }
-
-        let should_stats =
-            self.phase == NotchPhase::Expanded && self.active_tab == ActiveTab::Stats;
-        if should_stats != self.stats_active {
-            self.stats_active = should_stats;
-            actions.push(UiAction::SetStatsActive(should_stats));
-        }
-
-        let target = if self.phase == NotchPhase::Expanded {
-            1.0
+    pub fn open(&mut self, tab: Tab) {
+        self.next = 0;
+        self.tab = tab;
+        self.expanded = true;
+        self.dwell = NEVER;
+        self.leave = NEVER;
+    }
+    pub fn close(&mut self) {
+        self.expanded = false;
+        self.dragging = false;
+        self.hover = false;
+        self.dwell = NEVER;
+        self.leave = NEVER;
+    }
+    pub fn drag(&mut self, active: bool, now: u64) {
+        self.dragging = active;
+        if active {
+            self.open(Tab::Shelf)
         } else {
-            0.0
-        };
-        self.expand_spring.set_target(target);
-
-        if self.phase == NotchPhase::Expanded
-            && self.active_tab == ActiveTab::Shelf
-            && !self.icons_requested
-        {
-            let unloaded = self.shelf.unloaded_paths();
-            if !unloaded.is_empty() {
-                self.icons_requested = true;
-                actions.push(UiAction::LoadShelfIcons(unloaded));
-            }
+            self.leave(now)
         }
     }
-
-    pub fn phase(&self) -> NotchPhase {
-        self.phase
+    pub fn hidden(&self) -> bool {
+        !self.visible || (self.fullscreen && self.config.hide_in_fullscreen)
     }
-
-    pub fn active_tab(&self) -> ActiveTab {
-        self.active_tab
-    }
-
-    pub fn raw_input_should_be_active(&self) -> bool {
-        self.phase == NotchPhase::Expanded
-    }
-
-    pub fn needs_animation_tick(&self) -> bool {
-        self.phase != NotchPhase::Hidden
-            && (!self.expand_spring.is_settled()
-                || self.pending_hover_since.is_some()
-                || self.pending_collapse_since.is_some())
-    }
-
-    pub fn shelf(&self) -> &ShelfStore {
-        &self.shelf
-    }
-
-    pub fn shelf_mut(&mut self) -> &mut ShelfStore {
-        &mut self.shelf
-    }
-
-    pub fn media(&self) -> &MediaState {
-        &self.media
-    }
-
-    pub fn stats(&self) -> &StatsState {
-        &self.stats
-    }
-
-    pub fn config(&self) -> &AppConfig {
-        &self.config
-    }
-
-    pub fn expand_progress(&self) -> f32 {
-        self.expand_spring.value
-    }
-
-    pub fn is_selecting(&self) -> bool {
-        self.is_selecting
-    }
-
-    pub fn is_drag_hover(&self) -> bool {
-        self.is_drag_hover
-    }
-
-    pub fn dpi_scale(&self) -> f32 {
-        self.dpi_scale
-    }
-
-    #[cfg(test)]
-    pub fn new_with_unloaded_shelf_item(config: AppConfig) -> Self {
-        use crate::shelf_store::ShelfEntry;
-        use std::path::PathBuf;
-
-        let entry = ShelfEntry {
-            path: PathBuf::from(r"C:\fixture\unloaded.txt"),
-            display_name: "unloaded.txt".to_string(),
-            size_bytes: Some(1024),
-            is_dir: false,
-            selected: false,
-            icon_loaded: false,
-            missing: false,
+    pub fn step(&mut self, now: u64, idle_ms: u64) -> Frame {
+        let delay = self.config.idle_delay_secs as u64 * 1000;
+        if self.hidden() {
+            self.close()
+        } else if now >= self.dwell {
+            self.open(if self.playing { Tab::Music } else { self.tab })
+        } else if now >= self.leave {
+            self.close()
+        }
+        let mode = if self.hidden() {
+            Mode::Hidden
+        } else if self.expanded {
+            Mode::Expanded(self.tab)
+        } else if now < BOOT {
+            Mode::Boot
+        } else if self.playing || now < self.hold {
+            Mode::Media
+        } else if !self.hover && idle_ms >= delay {
+            match self.config.idle_style {
+                IdleStyle::Minimal => Mode::Active,
+                IdleStyle::Prism if idle_ms >= 180_000 => Mode::DeepIdle,
+                _ => Mode::Idle,
+            }
+        } else {
+            Mode::Active
         };
-        let shelf = ShelfStore::from_entries_in_memory(vec![entry]);
-        let mut state = Self::new(config, shelf);
-        state.active_tab = ActiveTab::Shelf;
-        state
-    }
-
-    #[cfg(test)]
-    pub fn fixture_expanded_shelf_with_25_long_unicode_items() -> Self {
-        use crate::shelf_store::ShelfEntry;
-        use std::path::PathBuf;
-
-        let entries = (0..25)
-            .map(|i| {
-                let is_dir = i % 5 == 0;
-                let name = if is_dir {
-                    format!("プロジェクト資料_{i:02}_日本語フォルダ_résumé_archive")
-                } else {
-                    format!("デザイン仕様書_{i:02}_最終版_café_super_long_filename_v{i}.pdf")
-                };
-                ShelfEntry {
-                    path: PathBuf::from(format!(r"C:\fixture\{name}")),
-                    display_name: name,
-                    size_bytes: if is_dir {
-                        None
-                    } else {
-                        Some((i as u64 + 1) * 42_000)
-                    },
-                    is_dir,
-                    selected: false,
-                    icon_loaded: false,
-                    missing: false,
-                }
-            })
-            .collect();
-
-        let mut state = Self::new(
-            AppConfig::default(),
-            ShelfStore::from_entries_in_memory(entries),
+        self.mode = mode;
+        let mut due = self.dwell.min(self.leave);
+        let slide = 1.
+            - self
+                .show
+                .drive(flag(mode != Mode::Hidden), now, 360, &mut due);
+        let panel = self.wide.drive(flag(self.expanded), now, 410, &mut due);
+        let style = self.config.idle_style;
+        let resting = matches!(mode, Mode::Idle | Mode::DeepIdle);
+        let sleep = self
+            .sleep
+            .drive(flag(mode == Mode::DeepIdle), now, 430, &mut due);
+        let wake = mode == Mode::Boot
+            && style != IdleStyle::Minimal
+            && (now < BOOT - 220 || (idle_ms >= delay && !self.playing));
+        let companion = self
+            .companion
+            .drive(flag(resting || wake), now, 220, &mut due);
+        let media = self
+            .media
+            .drive(flag(mode == Mode::Media), now, 320, &mut due);
+        let bars = self.bars.drive(flag(self.playing), now, 270, &mut due);
+        let dynamic = self.config.dynamic_album_color && self.playing && self.accent != NEUTRAL;
+        let target = if dynamic { self.accent } else { NEUTRAL };
+        let tint = std::array::from_fn(|i| self.tint[i].drive(target[i], now, 480, &mut due));
+        let wash = self.wash.drive(flag(dynamic), now, 480, &mut due);
+        let mut pose = Pose::default();
+        if resting {
+            let (current, deadline) = self.scheduler.sample(now, style, mode == Mode::DeepIdle);
+            due = due.min(deadline);
+            pose = current;
+        } else {
+            self.scheduler.reset();
+        }
+        match mode {
+            Mode::Boot => {
+                due = due.min(now + 16);
+                pose = motif::boot(now, style);
+            }
+            Mode::Media if self.playing => due = due.min(now + 16),
+            Mode::Media => due = due.min(self.hold),
+            Mode::Active if self.config.idle_style != IdleStyle::Minimal && !self.hover => {
+                due = due.min(now + delay.saturating_sub(idle_ms))
+            }
+            _ => {}
+        }
+        let (power, deadline) = self.power.sample(
+            now,
+            self.config.power_animations && (mode == Mode::Active || resting) && media == 0.,
         );
-        state.phase = NotchPhase::Expanded;
-        state.active_tab = ActiveTab::Shelf;
-        state.expand_spring = Spring1D::new(1.0);
-        state.raw_input_active = true;
-        state
+        due = due.min(deadline);
+        if style == IdleStyle::Prism && companion > 0. {
+            pose.express(self.power.tone(), power, sleep);
+        }
+        if slide == 1. && mode == Mode::Hidden {
+            due = NEVER;
+        }
+        self.next = due;
+        let growth = Spring {
+            from: 0.,
+            to: 1.,
+            since: 0,
+        }
+        .at(now, 480);
+        let compact = 156.;
+        let w = compact + (208. - compact) * media;
+        let w = 58. + (w + (416. - w) * panel - 58.) * growth;
+        let h = (32. + 158. * panel) * growth;
+        let sweep = if mode == Mode::Boot && (285..585).contains(&now) {
+            (now - 285) as f32 / 300.
+        } else {
+            -1.
+        };
+        let levels = if media > 0. && bars > 0. {
+            std::array::from_fn(|i| {
+                let t = now as f32 * 0.008;
+                4. + bars * (6. + 4. * (t * (1. + i as f32 * 0.24) + i as f32 * 2.3).sin())
+            })
+        } else {
+            [4.; 3]
+        };
+        Frame {
+            w,
+            h,
+            slide,
+            panel,
+            companion,
+            style,
+            sleep,
+            pose,
+            sweep,
+            // Hand off the lip once the boot sweep has passed. Fade into the
+            // first part of expansion, before the header takes over.
+            edge_opacity: motif::smooth((now as f32 - 585.) / 285.)
+                * (1. - 4. * panel).max(0.)
+                * (1. - 4. * media).max(0.),
+            media,
+            bars: levels,
+            tint: mix(NEUTRAL, tint, wash),
+            wash,
+            power,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::events::{MediaCommand, TrayCommand};
-    use tempfile::tempdir;
-
-    #[test]
-    fn brief_hover_under_delay_does_not_expand() {
-        let mut state = NotchState::new(AppConfig::default(), ShelfStore::empty_in_memory());
-        state.handle_event(AppEvent::PointerEnter, 0);
-        state.handle_event(AppEvent::PointerLeave, 80);
-        state.handle_event(AppEvent::Tick, 200);
-        assert_eq!(state.phase(), NotchPhase::Compact);
-        assert!(!state.raw_input_should_be_active());
+    fn state() -> State {
+        State::new(Config::default(), 345)
     }
-
     #[test]
-    fn sustained_hover_expands_enables_raw_input_and_triggers_lazy_icons() {
-        let mut state = NotchState::new_with_unloaded_shelf_item(AppConfig::default());
-        state.handle_event(AppEvent::PointerEnter, 0);
-        let actions = state.handle_event(AppEvent::Tick, 130);
-        assert_eq!(state.phase(), NotchPhase::Expanded);
-        assert!(state.raw_input_should_be_active());
-        assert!(actions
-            .iter()
-            .any(|a| matches!(a, UiAction::LoadShelfIcons(p) if !p.is_empty())));
-        assert!(actions.contains(&UiAction::ToggleRawInput(true)));
-
-        // Lazy icon request is only emitted once while no new items are added.
-        let second = state.handle_event(AppEvent::Tick, 150);
-        assert!(!second
-            .iter()
-            .any(|a| matches!(a, UiAction::LoadShelfIcons(_))));
+    fn startup_and_stillness_boundaries() {
+        let mut s = state();
+        assert_eq!(s.step(0, 0).h, 0.);
+        let f = s.step(500, 0);
+        assert_eq!(f.h, 32.);
+        assert!(f.sweep > 0.);
+        assert_eq!(f.edge_opacity, 0.);
+        assert!((0.1..0.9).contains(&s.step(715, 0).edge_opacity));
+        assert_eq!(s.step(900, 0).edge_opacity, 1.);
+        s.step(1180, 0);
+        let f = s.step(1400, 0);
+        assert_eq!(s.mode, Mode::Active);
+        assert_eq!(f.companion, 0.);
+        s.step(9999, 9999);
+        assert_eq!(s.next, 10000);
+        s.step(10000, 10000);
+        assert_eq!(s.mode, Mode::Idle);
+        let f = s.step(10500, 10500);
+        assert_eq!(f.companion, 1.);
+        assert!(s.next > 13000);
+        assert_eq!(s.step(10900, 10900), f);
+        s.step(180000, 180000);
+        assert_eq!(s.mode, Mode::DeepIdle);
+        s.step(180250, 1);
+        assert_eq!(s.mode, Mode::Active);
+        assert_eq!(s.step(180600, 351).companion, 0.);
     }
-
     #[test]
-    fn collapse_debounce_respects_delay_and_cancels_on_reenter() {
-        let mut state = NotchState::new(AppConfig::default(), ShelfStore::empty_in_memory());
-        state.handle_event(AppEvent::PointerEnter, 0);
-        state.handle_event(AppEvent::Tick, 130);
-        assert_eq!(state.phase(), NotchPhase::Expanded);
-
-        state.handle_event(AppEvent::PointerLeave, 200);
-        state.handle_event(AppEvent::Tick, 400);
-        assert_eq!(state.phase(), NotchPhase::Expanded);
-
-        state.handle_event(AppEvent::PointerEnter, 410);
-        state.handle_event(AppEvent::Tick, 700);
-        assert_eq!(state.phase(), NotchPhase::Expanded);
-
-        state.handle_event(AppEvent::PointerLeave, 800);
-        let actions = state.handle_event(AppEvent::Tick, 1060);
-        assert_eq!(state.phase(), NotchPhase::Compact);
-        assert!(actions.contains(&UiAction::ToggleRawInput(false)));
-    }
-
-    #[test]
-    fn drag_enter_expands_immediately_to_shelf_and_blocks_collapse_during_drag() {
-        let mut state = NotchState::new(AppConfig::default(), ShelfStore::empty_in_memory());
-        state.handle_event(AppEvent::DragEnter, 0);
-        assert_eq!(state.phase(), NotchPhase::Expanded);
-        assert_eq!(state.active_tab(), ActiveTab::Shelf);
-        assert!(state.is_drag_hover());
-        state.handle_event(AppEvent::PointerLeave, 50);
-        state.handle_event(AppEvent::Tick, 500);
-        assert_eq!(state.phase(), NotchPhase::Expanded);
-
-        state.handle_event(AppEvent::DragLeave, 600);
-        assert!(!state.is_drag_hover());
-        state.handle_event(AppEvent::Tick, 860);
-        assert_eq!(state.phase(), NotchPhase::Compact);
-    }
-
-    #[test]
-    fn fullscreen_hides_notch_and_disables_raw_input() {
-        let mut state = NotchState::new(AppConfig::default(), ShelfStore::empty_in_memory());
-        state.handle_event(AppEvent::DragEnter, 0);
-        let hide_actions = state.handle_event(AppEvent::FullscreenChanged(true), 100);
-        assert_eq!(state.phase(), NotchPhase::Hidden);
-        assert!(!state.raw_input_should_be_active());
-        assert!(hide_actions.contains(&UiAction::SetWindowVisible(false)));
-        assert!(hide_actions.contains(&UiAction::ToggleRawInput(false)));
-
-        let show_actions = state.handle_event(AppEvent::FullscreenChanged(false), 200);
-        assert_eq!(state.phase(), NotchPhase::Compact);
-        assert!(show_actions.contains(&UiAction::SetWindowVisible(true)));
-    }
-
-    #[test]
-    fn fullscreen_respected_only_when_config_enabled_and_tray_toggle_visible() {
-        let cfg = AppConfig {
-            hide_in_fullscreen: false,
-            default_tab: "music".to_string(),
-            ..AppConfig::default()
-        };
-        let mut state = NotchState::new(cfg, ShelfStore::empty_in_memory());
-        assert_eq!(state.active_tab(), ActiveTab::Music);
-
-        state.handle_event(AppEvent::FullscreenChanged(true), 0);
-        assert_eq!(state.phase(), NotchPhase::Compact);
-
-        let a1 = state.handle_event(AppEvent::TrayCommand(TrayCommand::ToggleVisible), 10);
-        assert_eq!(state.phase(), NotchPhase::Hidden);
-        assert!(a1.contains(&UiAction::SetWindowVisible(false)));
-
-        let a2 = state.handle_event(AppEvent::TrayCommand(TrayCommand::ToggleVisible), 20);
-        assert_eq!(state.phase(), NotchPhase::Compact);
-        assert!(a2.contains(&UiAction::SetWindowVisible(true)));
-    }
-
-    #[test]
-    fn stats_active_toggles_only_when_expanded_on_stats_tab() {
-        let mut state = NotchState::new(AppConfig::default(), ShelfStore::empty_in_memory());
-        let a1 = state.handle_event(AppEvent::SelectTab(ActiveTab::Stats), 0);
-        assert!(!a1.contains(&UiAction::SetStatsActive(true)));
-
-        state.handle_event(AppEvent::PointerEnter, 10);
-        let a2 = state.handle_event(AppEvent::Tick, 140);
-        assert!(a2.contains(&UiAction::SetStatsActive(true)));
-
-        let a3 = state.handle_event(AppEvent::SelectTab(ActiveTab::Music), 200);
-        assert!(a3.contains(&UiAction::SetStatsActive(false)));
-
-        assert_eq!(
-            state.handle_event(AppEvent::MediaControl(MediaCommand::Next), 210),
-            vec![UiAction::SendMediaCommand(MediaCommand::Next)]
-        );
-    }
-
-    #[test]
-    fn files_dropped_persists_and_loads_icons_when_shelf_visible() {
-        let dir = tempdir().unwrap();
-        let file = dir.path().join("note.txt");
-        std::fs::write(&file, b"hi").unwrap();
-
-        let mut state = NotchState::new(AppConfig::default(), ShelfStore::empty_in_memory());
-        state.handle_event(AppEvent::DragEnter, 0);
-        let actions = state.handle_event(AppEvent::FilesDropped(vec![file.clone()]), 10);
-        assert!(actions.contains(&UiAction::PersistShelf));
-        assert!(actions.contains(&UiAction::LoadShelfIcons(vec![file.clone()])));
-
-        state.handle_event(
-            AppEvent::IconLoaded {
-                path: file,
-                width: 32,
-                height: 32,
-                bgra: vec![0; 32 * 32 * 4],
-            },
-            20,
-        );
-        assert!(state.shelf().entries()[0].icon_loaded);
-    }
-
-    #[test]
-    fn shelf_fixture_has_25_expanded_unicode_items() {
-        let state = NotchState::fixture_expanded_shelf_with_25_long_unicode_items();
-        assert_eq!(state.phase(), NotchPhase::Expanded);
-        assert_eq!(state.active_tab(), ActiveTab::Shelf);
-        assert_eq!(state.shelf().entries().len(), 25);
-        assert!((state.expand_progress() - 1.0).abs() < 0.001);
-        assert!(state
-            .shelf()
-            .entries()
-            .iter()
-            .any(|e| !e.display_name.is_ascii()));
-    }
-
-    #[test]
-    fn files_dropped_guarded_when_hidden_and_reloads_icons_after_other_tab_drop() {
-        let dir = tempdir().unwrap();
-        let first = dir.path().join("first.txt");
-        let hidden_drop = dir.path().join("hidden.txt");
-        let late = dir.path().join("late.txt");
-        std::fs::write(&first, b"1").unwrap();
-        std::fs::write(&hidden_drop, b"h").unwrap();
-        std::fs::write(&late, b"2").unwrap();
-
-        // Prime icons_requested = true on an initial Shelf expansion.
-        let mut state = NotchState::new(AppConfig::default(), ShelfStore::empty_in_memory());
-        state.handle_event(AppEvent::DragEnter, 0);
-        let a1 = state.handle_event(AppEvent::FilesDropped(vec![first.clone()]), 10);
-        assert!(a1.contains(&UiAction::LoadShelfIcons(vec![first.clone()])));
-        state.handle_event(
-            AppEvent::IconLoaded {
-                path: first,
-                width: 16,
-                height: 16,
-                bgra: vec![0; 16 * 16 * 4],
-            },
-            20,
-        );
-
-        // Drop while Hidden must be ignored (no entry added, no PersistShelf / LoadShelfIcons).
-        state.handle_event(AppEvent::FullscreenChanged(true), 30);
-        assert_eq!(state.phase(), NotchPhase::Hidden);
-        let hidden_actions = state.handle_event(AppEvent::FilesDropped(vec![hidden_drop]), 40);
-        assert!(hidden_actions.is_empty());
-        assert_eq!(state.shelf().entries().len(), 1);
-
-        // Unhide, expand onto Music, drop a new file, then switch back to Shelf.
-        state.handle_event(AppEvent::FullscreenChanged(false), 50);
-        state.handle_event(AppEvent::SelectTab(ActiveTab::Music), 60);
-        state.handle_event(AppEvent::PointerEnter, 70);
-        state.handle_event(AppEvent::Tick, 200);
-        assert_eq!(state.phase(), NotchPhase::Expanded);
-        assert_eq!(state.active_tab(), ActiveTab::Music);
-
-        let drop_actions = state.handle_event(AppEvent::FilesDropped(vec![late.clone()]), 210);
-        assert!(drop_actions.contains(&UiAction::PersistShelf));
-        assert!(!drop_actions
-            .iter()
-            .any(|a| matches!(a, UiAction::LoadShelfIcons(_))));
-
-        let switch_actions = state.handle_event(AppEvent::SelectTab(ActiveTab::Shelf), 220);
-        assert!(switch_actions.contains(&UiAction::LoadShelfIcons(vec![late])));
-    }
-
-    #[test]
-    fn hiding_while_expanded_snaps_spring_to_zero_and_stops_ticks() {
-        let mut state = NotchState::new(AppConfig::default(), ShelfStore::empty_in_memory());
-        state.handle_event(AppEvent::DragEnter, 0);
-        for step in 1..=120 {
-            state.handle_event(AppEvent::Tick, step * 16);
+    fn dwell_uses_the_selected_delay_and_drag_bypasses_it() {
+        for delay in crate::config::HOVER_DELAYS {
+            let mut s = state();
+            s.config.hover_delay_ms = delay;
+            s.over(2000);
+            let deadline = 2000 + u64::from(delay);
+            s.over(deadline - 1);
+            s.step(deadline - 1, 0);
+            assert_eq!(s.mode, Mode::Active);
+            s.step(deadline, 0);
+            assert_eq!(s.mode, Mode::Expanded(Tab::Shelf));
+            s.close();
+            s.drag(true, 3000);
+            s.step(3000, 0);
+            assert_eq!(s.mode, Mode::Expanded(Tab::Shelf));
         }
-        assert_eq!(state.phase(), NotchPhase::Expanded);
-        assert!((state.expand_progress() - 1.0).abs() < 0.01);
-
-        state.handle_event(AppEvent::FullscreenChanged(true), 2000);
-        assert_eq!(state.phase(), NotchPhase::Hidden);
-        assert_eq!(state.expand_progress(), 0.0);
-        assert!(!state.needs_animation_tick());
-
-        state.handle_event(AppEvent::FullscreenChanged(false), 2100);
-        assert_eq!(state.phase(), NotchPhase::Compact);
-        assert_eq!(state.expand_progress(), 0.0);
-        assert!(!state.needs_animation_tick());
     }
-
     #[test]
-    fn click_expand_expands_compact_notch_immediately_without_hover_delay() {
-        let mut state = NotchState::new_with_unloaded_shelf_item(AppConfig::default());
-        assert_eq!(state.phase(), NotchPhase::Compact);
-
-        let actions = state.handle_event(AppEvent::ClickExpand, 0);
-        assert_eq!(state.phase(), NotchPhase::Expanded);
-        assert!(state.raw_input_should_be_active());
-        assert!(actions.contains(&UiAction::ToggleRawInput(true)));
-        assert!(actions
-            .iter()
-            .any(|a| matches!(a, UiAction::LoadShelfIcons(p) if !p.is_empty())));
-
-        // Clicking expand while Hidden must not override fullscreen or tray hide.
-        state.handle_event(AppEvent::FullscreenChanged(true), 10);
-        assert_eq!(state.phase(), NotchPhase::Hidden);
-        let hidden_actions = state.handle_event(AppEvent::ClickExpand, 20);
-        assert_eq!(state.phase(), NotchPhase::Hidden);
-        assert!(hidden_actions.is_empty());
-    }
-
-    #[test]
-    fn clamp_shelf_scroll_prevents_overscroll_accumulation_and_phantom_jumps() {
-        assert_eq!(clamp_shelf_scroll(-12.0, 100.0), 0.0);
-        assert_eq!(clamp_shelf_scroll(140.0, 100.0), 100.0);
-        assert_eq!(clamp_shelf_scroll(f32::NAN, 100.0), 0.0);
-        assert_eq!(clamp_shelf_scroll(50.0, f32::NAN), 0.0);
-        assert_eq!(clamp_shelf_scroll(50.0, -20.0), 0.0);
-
-        // Simulate scrolling past the bottom with max_scroll = 100.0:
-        // extra downward notches must clamp to 100.0 so a single upward notch moves off bottom.
-        let mut state = NotchState::new(AppConfig::default(), ShelfStore::empty_in_memory());
-        state.handle_event(AppEvent::ClickExpand, 0);
-        let max_scroll = 100.0;
-        for _ in 0..5 {
-            state.handle_event(AppEvent::MouseWheel { delta_y: -36.0 }, 10);
-            state.shelf_scroll_y = clamp_shelf_scroll(state.shelf_scroll_y, max_scroll);
+    fn disabled_power_animation_cancels_events_and_repeats() {
+        let mut s = state();
+        s.config.idle_style = IdleStyle::Minimal;
+        s.step(1500, 0);
+        s.battery(2000, Some(10), false);
+        s.step(2100, 0);
+        assert_eq!(s.next, 2116);
+        s.config.power_animations = false;
+        for (t, n, plugged) in [
+            (2200, 10, false),
+            (2300, 8, true),
+            (3000, 100, true),
+            (4000, 18, false),
+            (13000, 18, false),
+        ] {
+            s.battery(t, Some(n), plugged);
+            assert_eq!(s.step(t, 0).power, Effect::Still);
+            assert_eq!(s.next, NEVER);
         }
-        assert_eq!(state.shelf_scroll_y, 100.0);
+    }
+    #[test]
+    fn hover_dwell_leave_and_drag_are_exclusive() {
+        let mut s = state();
+        s.step(12000, 12000);
+        s.over(12100);
+        s.step(12219, 0);
+        assert_eq!(s.mode, Mode::Active);
+        s.leave(12219);
+        s.step(12300, 0);
+        assert_eq!(s.mode, Mode::Active);
+        s.over(13000);
+        s.step(13120, 0);
+        assert_eq!(s.mode, Mode::Expanded(Tab::Shelf));
+        s.leave(13300);
+        s.step(13700, 0);
+        assert_eq!(s.mode, Mode::Active);
+        s.open(Tab::Music);
+        s.drag(true, 14000);
+        s.leave(14000);
+        s.step(17000, 17000);
+        assert_eq!(s.mode, Mode::Expanded(Tab::Shelf));
+        s.drag(false, 17000);
+        s.step(18000, 0);
+        assert_eq!(s.mode, Mode::Active);
+    }
+    #[test]
+    fn playing_preempts_sleep_pause_hold_and_color_spring() {
+        let mut s = state();
+        s.playback(2000, true);
+        s.accent = [0.9, 0.4, 0.5];
+        s.step(2000, 200000);
+        let f = s.step(2500, 200000);
+        assert_eq!(f.w, 208.);
+        assert_eq!(f.edge_opacity, 0.);
+        assert_eq!(s.mode, Mode::Media);
+        assert_eq!(s.next, 2516);
+        s.accent = [0.5, 0.8, 0.7];
+        let a = s.step(2600, 200000);
+        assert_eq!(a.tint, f.tint);
+        assert_ne!(s.step(2800, 200000).tint, a.tint);
+        s.playback(3000, false);
+        s.step(3000, 0);
+        let f = s.step(3600, 0);
+        assert_eq!(s.next, 6000);
+        assert_eq!(f.bars, [4.; 3]);
+        assert_eq!(f.wash, 0.);
+        s.step(6000, 0);
+        assert_eq!(s.mode, Mode::Active);
+    }
+    #[test]
+    fn hidden_cancels_all_deadlines_and_reverses() {
+        let mut s = state();
+        s.open(Tab::Music);
+        s.step(2000, 0);
+        s.fullscreen = true;
+        s.step(2600, 0);
+        assert_eq!(s.mode, Mode::Hidden);
+        s.playback(2800, true);
+        assert_eq!(s.step(3100, 0).slide, 1.);
+        assert_eq!(s.next, NEVER);
+        s.config.hide_in_fullscreen = false;
+        assert_eq!(s.step(3300, 0).slide, 1.);
+        assert_eq!(s.step(3800, 0).slide, 0.);
+        assert_eq!(s.mode, Mode::Media);
+        s.visible = false;
+        s.fullscreen = false;
+        s.step(3900, 0);
+        assert_eq!(s.mode, Mode::Hidden);
+    }
+    #[test]
+    fn still_at_launch_does_not_flash_the_clock() {
+        let mut state = state();
+        for ms in (0..=1600).step_by(16) {
+            assert_eq!(state.step(ms, 20000 + ms).companion, 1.);
+        }
+        assert_eq!(state.mode, Mode::Idle);
+        state.over(1601);
+        state.step(1601, 21601);
+        assert_eq!(state.mode, Mode::Active);
+    }
 
-        state.handle_event(AppEvent::MouseWheel { delta_y: 36.0 }, 20);
-        state.shelf_scroll_y = clamp_shelf_scroll(state.shelf_scroll_y, max_scroll);
-        assert_eq!(state.shelf_scroll_y, 64.0);
+    #[test]
+    fn interrupting_a_slide_keeps_its_position_and_rearms_motion() {
+        let mut s = state();
+        s.step(2000, 0);
+        s.fullscreen = true;
+        s.step(2010, 0);
+        let partial = s.step(2100, 0).slide;
+        assert!(partial > 0. && partial < 1.);
+        s.fullscreen = false;
+        let restored = s.step(2100, 0);
+        assert!((restored.slide - partial).abs() < 0.00001);
+        assert!(s.next <= 2116);
+        assert_eq!(s.step(2600, 0).slide, 0.);
+    }
 
-        // Scroll back to bottom, remove items (max_scroll shrinks to 40.0), then re-add (100.0):
-        // clamping after shrink prevents a phantom jump back to 100.0.
-        state.handle_event(AppEvent::MouseWheel { delta_y: -36.0 }, 30);
-        state.shelf_scroll_y = clamp_shelf_scroll(state.shelf_scroll_y, max_scroll);
-        assert_eq!(state.shelf_scroll_y, 100.0);
+    #[test]
+    fn configured_delay_and_charging_feedback_settle() {
+        let mut state = state();
+        state.config.idle_delay_secs = 30;
+        state.step(2000, 10000);
+        state.step(2500, 10500);
+        assert_eq!(state.mode, Mode::Active);
+        assert_eq!(state.next, 22000);
+        state.battery(2500, Some(66), false);
+        state.battery(3000, Some(66), true);
+        assert!(matches!(state.step(3400, 11400).power, Effect::Surge(_)));
+        assert_eq!(state.step(4000, 12000).power, Effect::Still);
+        assert_eq!(state.next, 22000);
+        state.step(22000, 30000);
+        assert_eq!(state.mode, Mode::Idle);
+    }
+    #[test]
+    fn all_presets_require_stillness_and_yield_to_input() {
+        for style in IdleStyle::ALL {
+            let mut s = State::new(
+                Config {
+                    idle_style: style,
+                    ..Config::default()
+                },
+                1,
+            );
+            assert_eq!(s.step(490, 0).companion, flag(style != IdleStyle::Minimal));
+            s.step(1130, 0);
+            s.step(1600, 0);
+            assert_eq!(s.step(11000, 9999).companion, 0.);
+            s.step(11001, 10000);
+            let f = s.step(11501, 10500);
+            assert_eq!(f.companion, flag(style != IdleStyle::Minimal));
+            if style == IdleStyle::Minimal {
+                assert_eq!(s.next, NEVER)
+            }
+            s.step(12000, 0);
+            assert_eq!(s.mode, Mode::Active);
+            assert_eq!(s.step(12250, 250).companion, 0.);
+        }
+    }
+    #[test]
+    fn kubo_shares_power_deadlines_and_never_replaces_the_working_clock() {
+        let mut s = State::new(Config::default(), 1);
+        s.battery(0, Some(70), false);
+        s.step(1130, 0);
+        s.battery(3000, Some(70), true);
+        let active = s.step(3400, 0);
+        assert_eq!((active.companion, active.pose.happy), (0., 0.));
+        s.battery(4000, Some(70), false);
+        s.step(10000, 10000);
+        let rest = s.step(10500, 10500);
+        let gesture = s.next;
+        for (start, level, duration) in [(11000, 70, 800), (12000, 100, 1100)] {
+            s.battery(start, Some(level), true);
+            let frame = s.step(start + duration / 2, start + duration / 2);
+            assert_eq!(frame.pose.happy, 1.);
+            assert!(frame.pose.hop > 1. && frame.power != Effect::Still);
+            let settled = s.step(start + duration, start + duration);
+            assert_eq!(settled.pose, rest.pose);
+            assert_eq!(s.next, gesture);
+        }
+        s.battery(14000, Some(18), false);
+        let low = s.step(14600, 14600);
+        assert!(low.pose.tilt > 0. && low.pose.blink > 0.4);
+        s.config.power_animations = false;
+        s.battery(14800, Some(18), true);
+        assert_eq!(s.step(15200, 15200).pose, Pose::default());
+        s.step(180000, 180000);
+        let sleep = s.step(180500, 180500);
+        assert_eq!(sleep.pose.blink, 1.);
+        assert_eq!(sleep.sleep, 1.);
+        assert!(s.next >= 189000);
+        assert_eq!(s.step(186000, 186000), sleep);
+    }
 
-        let shrunk_max = 40.0;
-        state.shelf_scroll_y = clamp_shelf_scroll(state.shelf_scroll_y, shrunk_max);
-        assert_eq!(state.shelf_scroll_y, 40.0);
-
-        let regrown_max = 100.0;
-        state.shelf_scroll_y = clamp_shelf_scroll(state.shelf_scroll_y, regrown_max);
-        assert_eq!(state.shelf_scroll_y, 40.0);
+    #[test]
+    fn power_and_motif_deadlines_coexist_and_are_suppressed_in_media() {
+        let mut s = state();
+        s.battery(0, Some(40), false);
+        s.step(10000, 10000);
+        s.battery(11000, Some(10), false);
+        s.step(11000, 11000);
+        assert_eq!(s.next, 11016);
+        let f = s.step(11600, 11600);
+        assert_eq!(f.power, Effect::Still);
+        assert!(s.next > 12000 && s.next <= 15500);
+        s.playback(12000, true);
+        s.step(12000, 12000);
+        assert_eq!(s.step(15500, 15500).power, Effect::Still);
+        s.open(Tab::Music);
+        s.step(16000, 0);
+        s.step(17000, 0);
+        assert_eq!(s.next, NEVER);
     }
 }

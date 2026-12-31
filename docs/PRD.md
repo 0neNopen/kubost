@@ -1,0 +1,56 @@
+# Kubost 1.0.0 product requirements
+
+## Purpose
+
+Keep time, power, playback and a temporary file shelf within reach on a Windows 11 laptop. The primary display owns one notch, flush with the top bezel. Opening the notch should preserve focus in the application underneath it.
+
+## Interaction contract
+
+| Situation | Expected result |
+| --- | --- |
+| Launch | Grow from the bezel and sweep the lip. In Prism, Kubo unfolds from a line, hops, blinks twice, looks both ways and yields to the clock by about 1.35 seconds. Stay in the motif if already idle. |
+| User input, collapsed | Center the 24-hour clock above the curved Horizon Power Edge. Omit percentage text from compact and expanded views. Hide power details if Windows reports no battery. |
+| Still for the configured delay | Show Prism, Orbit or Silk only while collapsed with playback inactive. Minimal keeps the clock and gauge. |
+| Still for 180 seconds with Prism | Kubo settles lower with a dim crown, two closed visors and an occasional breath. Check input age every 250 ms during rest. |
+| New input | Cross-fade to utility. Direct hover and file drag wake the interaction immediately. |
+| Windows playback starts | Give the lip to the album accent. Show the cover and three bars. Pause settles the bars and releases compact media after three seconds. |
+| Hover or click | Apply `hover_delay_ms` of 80, 120 or 220 ms, initially 120. A click opens immediately. Leaving starts a 330 ms grace period. |
+| File drag | Open Shelf, indicate a valid path drop and store path references according to the persistence setting. |
+| Fullscreen on the primary monitor | With hiding enabled, disable input, slide upward, then hide. Restore when fullscreen ends. |
+
+Manual hiding takes precedence. Fullscreen on a different monitor must leave the notch alone. Hidden windows must not consume pointer events.
+
+## Kubo and the Prism preset
+
+Kubo is a living isometric cube. Two small visors follow the visible faces as the cube turns. The same silhouette identifies Kubost in the shield logo, Windows icons, adaptive tray glyph, Control Panel header and About. Appearance replays the real character inside the miniature notch.
+
+After 4.5–8.5 seconds at rest, choose a glance with a blink, a hopping quarter turn or a double blink. Finish in 320–500 ms. In deep sleep, leave 9–13 seconds between 480 ms breaths. Return to an exact still pose between gestures. Keep the character off the working clock, compact media and expanded tabs.
+
+## Charge feedback
+
+The Horizon Power Edge is a Beveled Diving Ribbon. Its outer boundary follows the lower lip. Both ends narrow to a point and fade along the shell, wrapping 79.2° around each corner at full charge. Each half fills from the center in proportion to the battery reading. It stays visible during stillness. A new connection sends paired emerald sweeps toward the charged endpoints. Reaching full or connecting at 100% sends a pair of sweeps from the center. Low power triggers a double heartbeat when crossing into 11–19% or 0–10% on discharge. Repeat every eight or 4.5 seconds respectively. When Kubo is visible, the emerald sweep lifts the cube into a smile and lights the crown. Warning levels relax the visors, tip the cube forward and warm the crown. Keep the current charge visible between events. Expanded views use five fractional Precision Micro-Ticks. Disabling `power_animations` keeps the static level and semantic color while canceling both current and future bursts.
+
+## Expanded panel
+
+Shelf and Music are the only tabs. The header places the clock, power ticks and settings beside the tab switcher. Shelf holds at most 64 distinct references, with wheel scrolling and four visible cards.
+
+- Click a checkbox or Ctrl+click a card to toggle it. Show the selection count immediately. **Select all** includes offscreen items and changes to **Deselect** when all are checked.
+- A plain click opens an unselected path. A selected card stays selected on a plain click. Right-click reveals the file. Escape clears selection before dismissing the panel.
+- Moving more than five physical pixels starts one outbound copy/link drag. A selected card offers every selected path in shelf order. An unselected card offers only itself. The receiver decides how to use the paths.
+- **Remove** applies to the selection. With no selection, **Clear all** applies to the list. Both require a second click within three seconds for multiple entries. The × removes only its card. Removing a reference never deletes the source file.
+
+Music uses the current Windows system media session. It can display a paused session in the expanded view. Missing art gets a vector note. Missing timelines omit the progress strip. Show “Nothing playing” when the session disappears. A source application identifier must never substitute for track metadata.
+
+## Preferences and constraints
+
+The tray and gear open the **Kubost Control Panel**. Its five pages apply changes immediately.
+
+- **General** controls sign-in, scale, fullscreen hiding and hover delay. Reset restores defaults including sign-in off.
+- **Appearance** previews the real compact shell, motifs and charge contour. Show the exact battery percentage and connection state here. Set idle style, idle delay and power motion here.
+- **Music** controls dynamic album color and reads the existing track and artist without polling.
+- **Shelf** shows the pinned count and opens the data folder. Clear shelf requires confirmation for any nonempty list. With `persist_shelf = false`, remove the saved list, retain in-memory references until exit and skip subsequent writes. Re-enabling saves the current list.
+- **About** shows the version, technology, offline operation and MIT license, and opens the local configuration file.
+
+Both Control Panel confirmations expire after 3.5 seconds. Defaults enable persistence and power animations. Config and shelf writes replace local files atomically. The tray also offers visibility, Shelf, sign-in, fullscreen hiding, reload and Exit.
+
+Keep the UI native, operate offline and leave desktop-wide preferences unchanged. The steady-state budget targets less than 15 MiB resident for active and resting compact views, no presentations between expressions and zero measured CPU time over quiet five-second idle and fullscreen-hidden windows. Report observations with the test environment and sampling scope.

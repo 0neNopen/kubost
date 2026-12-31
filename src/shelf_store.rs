@@ -1,400 +1,365 @@
-use std::collections::HashSet;
-use std::fs::{self, File};
-use std::io::{self, ErrorKind, Write};
-use std::path::{Path, PathBuf};
+use crate::config::atomic_write;
+use std::{
+    collections::HashSet,
+    fs, io,
+    path::{Path, PathBuf},
+};
 
-/// Metadata for a single file or folder stored on the shelf.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ShelfEntry {
+pub const LIMIT: usize = 64;
+#[derive(Clone, Debug)]
+pub struct Entry {
     pub path: PathBuf,
-    pub display_name: String,
-    pub size_bytes: Option<u64>,
-    pub is_dir: bool,
-    pub selected: bool,
-    pub icon_loaded: bool,
-    pub missing: bool,
+    pub label: String,
+    pub size: String,
+}
+#[derive(Default)]
+pub struct Shelf {
+    pub entries: Vec<Entry>,
+    pub first: usize,
+    pub armed_until: Option<u64>,
+    selected: HashSet<PathBuf>,
 }
 
-/// Persisted shelf item store backed by a JSON array of file paths.
-/// Removing or clearing items never deletes or modifies user files on disk.
-#[derive(Debug, Clone)]
-pub struct ShelfStore {
-    storage_path: Option<PathBuf>,
-    entries: Vec<ShelfEntry>,
+pub fn size_label(n: u64) -> String {
+    let mut size = n as f64;
+    for unit in ["B", "KB", "MB", "GB", "TB"] {
+        if size < 1024. || unit == "TB" {
+            return if unit == "B" {
+                format!("{n} B")
+            } else {
+                format!("{size:.1} {unit}")
+            };
+        }
+        size /= 1024.;
+    }
+    unreachable!()
 }
-
-impl ShelfStore {
-    /// Loads `shelf.json` from `path`, pruning nonexistent or duplicate entries.
-    /// When pruning occurs, the cleaned list is persisted back atomically.
-    /// Unreadable or corrupted JSON files are never overwritten.
-    pub fn load_and_prune(path: &Path) -> (Self, Option<String>) {
-        let storage_path = Some(path.to_path_buf());
-        let contents = match fs::read_to_string(path) {
-            Ok(c) => c,
-            Err(err) if err.kind() == ErrorKind::NotFound => {
-                return (
-                    Self {
-                        storage_path,
-                        entries: Vec::new(),
-                    },
-                    None,
-                );
-            }
-            Err(err) => {
-                return (
-                    Self {
-                        storage_path,
-                        entries: Vec::new(),
-                    },
-                    Some(format!("Failed to read shelf {}: {err}", path.display())),
-                );
-            }
-        };
-
-        let saved_paths: Vec<PathBuf> = match serde_json::from_str(&contents) {
-            Ok(paths) => paths,
-            Err(err) => {
-                return (
-                    Self {
-                        storage_path,
-                        entries: Vec::new(),
-                    },
-                    Some(format!("Failed to parse shelf {}: {err}", path.display())),
-                );
-            }
-        };
-
-        let mut entries = Vec::with_capacity(saved_paths.len());
-        let mut seen = HashSet::with_capacity(saved_paths.len());
-        let mut pruned = false;
-
-        for saved_path in saved_paths {
-            let key = dedup_key(&saved_path);
-            if !seen.insert(key) {
-                pruned = true;
-                continue;
-            }
-            match build_entry(&saved_path) {
-                Some(entry) => entries.push(entry),
-                None => pruned = true,
-            }
-        }
-
-        let store = Self {
-            storage_path,
-            entries,
-        };
-
-        if pruned {
-            if let Err(err) = store.save_atomic() {
-                tracing::warn!(
-                    path = %path.display(),
-                    error = %err,
-                    "failed to persist pruned shelf store"
-                );
-            }
-        }
-
-        (store, None)
+impl Shelf {
+    // A selection belongs to this session only. Identity survives scrolling and reindexing.
+    pub fn selection_count(&self) -> usize {
+        self.selected.len()
     }
-
-    /// Creates an empty in-memory store with no backing file on disk.
-    pub fn empty_in_memory() -> Self {
-        Self {
-            storage_path: None,
-            entries: Vec::new(),
+    pub fn all_selected(&self) -> bool {
+        !self.entries.is_empty() && self.selected.len() == self.entries.len()
+    }
+    pub fn selected(&self, index: usize) -> bool {
+        self.entries
+            .get(index)
+            .is_some_and(|e| self.selected.contains(&e.path))
+    }
+    pub fn select_all(&mut self) {
+        self.armed_until = None;
+        self.selected = self.entries.iter().map(|e| e.path.clone()).collect();
+    }
+    pub fn deselect_all(&mut self) {
+        self.armed_until = None;
+        self.selected.clear();
+    }
+    pub fn toggle_select_all(&mut self) {
+        if self.all_selected() {
+            self.deselect_all()
+        } else {
+            self.select_all()
         }
     }
-
-    #[cfg(test)]
-    pub(crate) fn from_entries_in_memory(entries: Vec<ShelfEntry>) -> Self {
-        Self {
-            storage_path: None,
-            entries,
-        }
-    }
-
-    pub fn entries(&self) -> &[ShelfEntry] {
-        &self.entries
-    }
-
-    /// Adds existing paths not already present (case-insensitive canonical dedup).
-    /// Returns the newly added paths so the caller can lazily load their icons.
-    pub fn add_paths(&mut self, paths: &[PathBuf]) -> Vec<PathBuf> {
-        let mut seen: HashSet<String> = self.entries.iter().map(|e| dedup_key(&e.path)).collect();
-        let mut added = Vec::new();
-
-        for path in paths {
-            let key = dedup_key(path);
-            if !seen.insert(key) {
-                continue;
-            }
-            if let Some(entry) = build_entry(path) {
-                added.push(entry.path.clone());
-                self.entries.push(entry);
+    pub fn toggle_select(&mut self, index: usize) {
+        if let Some(entry) = self.entries.get(index) {
+            self.armed_until = None;
+            if !self.selected.remove(&entry.path) {
+                self.selected.insert(entry.path.clone());
             }
         }
-
-        added
     }
-
-    pub fn remove_at(&mut self, idx: usize) {
-        if idx < self.entries.len() {
-            self.entries.remove(idx);
-        }
-    }
-
-    /// Removes all entries from the shelf without touching files on disk.
-    pub fn clear(&mut self) {
-        self.entries.clear();
-    }
-
-    pub fn toggle_select(&mut self, idx: usize) {
-        if let Some(entry) = self.entries.get_mut(idx) {
-            entry.selected = !entry.selected;
-        }
-    }
-
-    /// Clears the selection flag on all entries.
-    pub fn clear_selection(&mut self) {
-        for entry in &mut self.entries {
-            entry.selected = false;
-        }
-    }
-
-    /// Marks the matching entry's icon as loaded. Returns `true` if updated.
-    pub fn mark_icon_loaded(&mut self, path: &Path) -> bool {
-        let target = dedup_key(path);
-        for entry in &mut self.entries {
-            if dedup_key(&entry.path) == target {
-                if !entry.icon_loaded {
-                    entry.icon_loaded = true;
-                    return true;
-                }
-                return false;
-            }
-        }
-        false
-    }
-
-    /// Returns paths whose icons have not been loaded yet and are not known missing.
-    pub fn unloaded_paths(&self) -> Vec<PathBuf> {
+    /// Preserve visual order in the native file list, including off-screen cards.
+    pub fn selected_paths(&self) -> Vec<PathBuf> {
         self.entries
             .iter()
-            .filter(|e| !e.icon_loaded && !e.missing)
+            .filter(|entry| self.selected.contains(&entry.path))
             .map(|e| e.path.clone())
             .collect()
     }
-
-    /// Returns validated existing paths for drag-out.
-    /// If `dragged_idx` is selected, drags all selected entries; otherwise drags only `dragged_idx`.
-    /// Entries that vanished on disk are marked `missing = true` and excluded.
-    pub fn paths_for_drag(&mut self, dragged_idx: usize) -> Vec<PathBuf> {
-        let Some(dragged) = self.entries.get(dragged_idx) else {
-            return Vec::new();
-        };
-
-        let indices: Vec<usize> = if dragged.selected {
-            self.entries
-                .iter()
-                .enumerate()
-                .filter_map(|(i, e)| e.selected.then_some(i))
-                .collect()
+    pub fn drag_paths(&self, index: usize) -> Vec<PathBuf> {
+        if self.selected(index) {
+            self.selected_paths()
         } else {
-            vec![dragged_idx]
-        };
-
-        let mut valid_paths = Vec::with_capacity(indices.len());
-        for idx in indices {
-            let entry = &mut self.entries[idx];
-            if entry.path.exists() {
-                entry.missing = false;
-                valid_paths.push(entry.path.clone());
-            } else {
-                entry.missing = true;
+            self.entries
+                .get(index)
+                .map(|e| vec![e.path.clone()])
+                .unwrap_or_default()
+        }
+    }
+    pub fn remove_selected(&mut self) {
+        self.entries
+            .retain(|entry| !self.selected.contains(&entry.path));
+        self.deselect_all();
+        self.scroll(0);
+    }
+    /// Confirm the current set only. Any membership change disarms this action.
+    pub fn remove_or_clear(&mut self, now: u64) -> bool {
+        if self.selected.is_empty() {
+            return self.clear(now);
+        }
+        if !self.confirm(self.selected.len(), now) {
+            return false;
+        }
+        self.remove_selected();
+        true
+    }
+    fn confirm(&mut self, count: usize, now: u64) -> bool {
+        if count > 1 && !self.armed_until.is_some_and(|end| now < end) {
+            self.armed_until = Some(now + 3000);
+            return false;
+        }
+        true
+    }
+    /// Disabling disk storage forgets the saved list, never the live references.
+    pub fn restore(dir: &Path, persist: bool) -> io::Result<Self> {
+        if persist {
+            Ok(Self::load(dir))
+        } else {
+            let shelf = Self::default();
+            shelf.sync_storage(dir, false)?;
+            Ok(shelf)
+        }
+    }
+    pub fn sync_storage(&self, dir: &Path, persist: bool) -> io::Result<()> {
+        if persist {
+            self.save(dir)
+        } else {
+            match fs::remove_file(dir.join("shelf.json")) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                result => result,
             }
         }
-
-        valid_paths
     }
-
-    /// Atomically writes shelf paths as a JSON array via `<file>.tmp` + rename.
-    /// Returns `Ok(())` without writing for in-memory stores.
-    pub fn save_atomic(&self) -> io::Result<()> {
-        let Some(target_path) = self.storage_path.as_deref() else {
-            return Ok(());
-        };
-
-        let parent = target_path.parent().filter(|p| !p.as_os_str().is_empty());
-        if let Some(dir) = parent {
-            fs::create_dir_all(dir)?;
+    pub fn load(dir: &Path) -> Self {
+        let mut shelf = Self::default();
+        let file = dir.join("shelf.json");
+        if let Ok(bytes) = fs::read(file) {
+            if let Ok(paths) = serde_json::from_slice::<Vec<PathBuf>>(&bytes) {
+                let len = paths.len();
+                shelf.add(paths);
+                if len != shelf.entries.len() {
+                    let _ = shelf.save(dir);
+                }
+            }
         }
-
-        let mut tmp_name = target_path
-            .file_name()
-            .map(|n| n.to_os_string())
-            .unwrap_or_else(|| std::ffi::OsString::from("shelf.json"));
-        tmp_name.push(".tmp");
-        let tmp_path = match parent {
-            Some(dir) => dir.join(tmp_name),
-            None => PathBuf::from(tmp_name),
-        };
-
-        let paths: Vec<&PathBuf> = self.entries.iter().map(|e| &e.path).collect();
-        let bytes = serde_json::to_vec_pretty(&paths)
-            .map_err(|err| io::Error::new(ErrorKind::InvalidData, err))?;
-
-        let write_result = (|| -> io::Result<()> {
-            let mut file = File::create(&tmp_path)?;
-            file.write_all(&bytes)?;
-            file.sync_all()?;
-            Ok(())
-        })();
-
-        if let Err(err) = write_result {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(err);
-        }
-
-        if let Err(err) = fs::rename(&tmp_path, target_path) {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(err);
-        }
-
-        Ok(())
+        shelf
     }
-}
-
-fn build_entry(path: &Path) -> Option<ShelfEntry> {
-    let meta = fs::metadata(path).ok()?;
-    let is_dir = meta.is_dir();
-    let size_bytes = if is_dir { None } else { Some(meta.len()) };
-    Some(ShelfEntry {
-        path: path.to_path_buf(),
-        display_name: display_name_for(path),
-        size_bytes,
-        is_dir,
-        selected: false,
-        icon_loaded: false,
-        missing: false,
-    })
-}
-
-fn display_name_for(path: &Path) -> String {
-    path.file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| path.to_string_lossy().into_owned())
-}
-
-fn dedup_key(path: &Path) -> String {
-    let normalized = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    normalized.to_string_lossy().to_lowercase()
+    pub fn save(&self, dir: &Path) -> io::Result<()> {
+        let paths: Vec<_> = self.entries.iter().map(|e| &e.path).collect();
+        atomic_write(&dir.join("shelf.json"), &serde_json::to_vec_pretty(&paths)?)
+    }
+    pub fn add(&mut self, paths: Vec<PathBuf>) {
+        self.armed_until = None;
+        for path in paths {
+            if self.entries.len() >= LIMIT {
+                break;
+            }
+            if !path.is_absolute()
+                || path.to_str().is_none()
+                || self.entries.iter().any(|e| {
+                    e.path == path || e.path.as_os_str().eq_ignore_ascii_case(path.as_os_str())
+                })
+            {
+                continue;
+            }
+            let Some(name) = path.file_name() else {
+                continue;
+            };
+            let Ok(meta) = fs::metadata(&path) else {
+                continue;
+            };
+            let size = if meta.is_dir() {
+                "Folder".into()
+            } else {
+                size_label(meta.len())
+            };
+            self.entries.push(Entry {
+                label: name.to_string_lossy().into_owned(),
+                path,
+                size,
+            });
+        }
+    }
+    pub fn prune(&mut self) -> bool {
+        let before = self.entries.len();
+        self.entries
+            .retain(|e| !matches!(e.path.try_exists(), Ok(false)));
+        self.scroll(0);
+        let changed = before != self.entries.len();
+        if changed {
+            self.armed_until = None;
+            self.selected
+                .retain(|path| self.entries.iter().any(|e| &e.path == path));
+        }
+        changed
+    }
+    pub fn scroll(&mut self, delta: isize) {
+        self.first = self
+            .first
+            .saturating_add_signed(delta)
+            .min(self.entries.len().saturating_sub(4));
+    }
+    pub fn remove(&mut self, i: usize) {
+        if i < self.entries.len() {
+            let removed = self.entries.remove(i);
+            self.selected.remove(&removed.path);
+        }
+        self.scroll(0);
+        self.armed_until = None
+    }
+    pub fn clear(&mut self, now: u64) -> bool {
+        if !self.confirm(self.entries.len(), now) {
+            return false;
+        }
+        *self = Self::default();
+        true
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::tempdir;
-
     #[test]
-    fn load_and_prune_removes_missing_files_and_keeps_existing() {
-        let dir = tempdir().unwrap();
-        let keep = dir.path().join("keep.txt");
-        let gone = dir.path().join("gone.txt");
-        std::fs::write(&keep, b"hello").unwrap();
-        let shelf_path = dir.path().join("shelf.json");
-        std::fs::write(
-            &shelf_path,
-            serde_json::to_string(&vec![&keep, &gone]).unwrap(),
-        )
-        .unwrap();
-
-        let (store, warn) = ShelfStore::load_and_prune(&shelf_path);
-        assert!(warn.is_none());
-        assert_eq!(store.entries().len(), 1);
-        assert_eq!(store.entries()[0].path, keep);
-        assert!(keep.exists());
-
-        let persisted: Vec<PathBuf> =
-            serde_json::from_str(&std::fs::read_to_string(&shelf_path).unwrap()).unwrap();
-        assert_eq!(persisted, vec![keep]);
-        assert!(!dir.path().join("shelf.json.tmp").exists());
+    fn paths_only_pruned_across_restarts() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let a = dir.join("résumé.pdf");
+        let b = dir.join("音.wav");
+        for f in [&a, &b] {
+            fs::write(f, "payload").unwrap()
+        }
+        let mut s = Shelf::default();
+        s.add(vec![a.clone(), b.clone(), a.clone()]);
+        assert_eq!(s.entries.len(), 2);
+        s.save(dir).unwrap();
+        assert!(!fs::read_to_string(dir.join("shelf.json"))
+            .unwrap()
+            .contains("payload"));
+        fs::remove_file(b).unwrap();
+        let mut s = Shelf::load(dir);
+        assert_eq!(s.entries.len(), 1);
+        assert!(s.clear(0));
+        s.save(dir).unwrap();
+        assert_eq!(fs::read_to_string(a).unwrap(), "payload");
+        assert!(Shelf::load(dir).entries.is_empty());
     }
-
     #[test]
-    fn corrupted_shelf_json_falls_back_to_empty_without_panic() {
-        let dir = tempdir().unwrap();
-        let shelf_path = dir.path().join("shelf.json");
-        let raw = "{broken json";
-        std::fs::write(&shelf_path, raw).unwrap();
-        let (store, warn) = ShelfStore::load_and_prune(&shelf_path);
-        assert!(warn.is_some());
-        assert!(store.entries().is_empty());
-        assert_eq!(std::fs::read_to_string(&shelf_path).unwrap(), raw);
+    fn bounded_scroll_and_timed_confirmation() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = Shelf::default();
+        s.add(
+            (0..80)
+                .map(|i| {
+                    let p = d.path().join(i.to_string());
+                    fs::write(&p, "").unwrap();
+                    p
+                })
+                .collect(),
+        );
+        assert_eq!(s.entries.len(), LIMIT);
+        s.scroll(isize::MAX);
+        assert_eq!(s.first, LIMIT - 4);
+        s.remove(usize::MAX);
+        s.remove(0);
+        assert_eq!(s.first, LIMIT - 5);
+        assert!(!s.clear(10));
+        assert!(!s.clear(3011));
+        assert!(s.clear(3200));
+        assert_eq!(s.first, 0);
+        assert_eq!(size_label(1887437), "1.8 MB");
     }
-
     #[test]
-    fn add_paths_deduplicates_case_insensitively_and_records_folders() {
-        let dir = tempdir().unwrap();
-        let file = dir.path().join("Doc.txt");
-        let sub = dir.path().join("MyFolder");
-        std::fs::write(&file, b"1234").unwrap();
-        std::fs::create_dir(&sub).unwrap();
-        let upper = PathBuf::from(file.to_string_lossy().to_uppercase());
-
-        let (mut store, _) = ShelfStore::load_and_prune(&dir.path().join("shelf.json"));
-        let added = store.add_paths(&[file.clone(), upper, sub.clone()]);
-        assert_eq!(added.len(), 2);
-        assert_eq!(store.entries().len(), 2);
-        assert!(store
-            .entries()
-            .iter()
-            .any(|e| e.is_dir && e.size_bytes.is_none()));
-        assert!(store
-            .entries()
-            .iter()
-            .any(|e| !e.is_dir && e.size_bytes == Some(4)));
+    fn selection_has_stable_paths_and_batch_drag_in_shelf_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths: Vec<_> = (0..7)
+            .map(|i| {
+                let p = dir.path().join(format!("{i}.txt"));
+                fs::write(&p, b"test").unwrap();
+                p
+            })
+            .collect();
+        let mut s = Shelf::default();
+        s.add(paths.clone());
+        s.toggle_select(5);
+        s.toggle_select(1);
+        s.toggle_select(999);
+        assert_eq!(s.drag_paths(1), vec![paths[1].clone(), paths[5].clone()]);
+        assert_eq!(s.drag_paths(2), vec![paths[2].clone()]);
+        assert!(s.drag_paths(99).is_empty());
+        s.scroll(3);
+        s.remove(0);
+        assert!(s.selected(0) && s.selected(4));
+        s.toggle_select_all();
+        assert!(s.all_selected());
+        assert_eq!(s.drag_paths(3), paths[1..]);
+        s.save(dir.path()).unwrap();
+        assert_eq!(Shelf::load(dir.path()).selection_count(), 0);
+        s.toggle_select_all();
+        assert!(s.selected_paths().is_empty());
+        s.select_all();
+        fs::remove_file(&paths[4]).unwrap();
+        assert!(s.prune());
+        assert_eq!(s.selection_count(), 5);
+        assert!(!s.selected_paths().contains(&paths[4]));
+        s.remove(1);
+        assert_eq!(s.selection_count(), 4);
+        assert!(!s.clear(10));
+        assert!(s.clear(11));
+        assert_eq!(s.selection_count(), 0);
     }
-
     #[test]
-    fn paths_for_drag_uses_multi_selection_and_excludes_vanished_files() {
-        let dir = tempdir().unwrap();
-        let f1 = dir.path().join("a.png");
-        let f2 = dir.path().join("b.png");
-        std::fs::write(&f1, b"a").unwrap();
-        std::fs::write(&f2, b"b").unwrap();
-
-        let (mut store, _) = ShelfStore::load_and_prune(&dir.path().join("shelf.json"));
-        store.add_paths(&[f1.clone(), f2.clone()]);
-        store.toggle_select(0);
-        store.toggle_select(1);
-        std::fs::remove_file(&f2).unwrap();
-
-        let drag_paths = store.paths_for_drag(0);
-        assert_eq!(drag_paths, vec![f1.clone()]);
-        assert!(store.entries()[1].missing);
-        store.clear();
-        assert!(store.entries().is_empty());
-        assert!(f1.exists()); // Clear NEVER deletes original disk files
+    fn batch_confirmation_expires_and_cannot_transfer_to_another_set() {
+        let d = tempfile::tempdir().unwrap();
+        let paths = ["one", "two", "three"].map(|n| {
+            let p = d.path().join(n);
+            fs::write(&p, "safe").unwrap();
+            p
+        });
+        let mut s = Shelf::default();
+        s.add(paths.to_vec());
+        s.select_all();
+        assert!(!s.remove_or_clear(0));
+        s.toggle_select(0);
+        assert!(!s.remove_or_clear(100));
+        assert!(!s.remove_or_clear(3100));
+        assert!(s.remove_or_clear(3150));
+        assert_eq!(s.entries.len(), 1);
+        assert_eq!(s.entries[0].path, paths[0]);
+        assert_eq!(s.selection_count(), 0);
+        s.toggle_select(0);
+        assert!(s.remove_or_clear(3200));
+        assert!(s.entries.is_empty());
+        assert!(paths.iter().all(|p| p.exists()));
     }
-
     #[test]
-    fn save_atomic_writes_valid_json_array_and_cleans_tmp_file() {
-        let dir = tempdir().unwrap();
-        let f1 = dir.path().join("report.pdf");
-        std::fs::write(&f1, b"pdf").unwrap();
-        let shelf_path = dir.path().join("nested").join("shelf.json");
-
-        let (mut store, warn) = ShelfStore::load_and_prune(&shelf_path);
-        assert!(warn.is_none());
-        store.add_paths(std::slice::from_ref(&f1));
-        store.save_atomic().unwrap();
-
-        assert!(shelf_path.exists());
-        assert!(!dir.path().join("nested").join("shelf.json.tmp").exists());
-        let saved: Vec<PathBuf> =
-            serde_json::from_str(&std::fs::read_to_string(&shelf_path).unwrap()).unwrap();
-        assert_eq!(saved, vec![f1]);
+    fn session_only_mode_purges_old_storage_and_retains_live_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let file = root.join("payload.txt");
+        fs::write(&file, "content").unwrap();
+        let mut shelf = Shelf::default();
+        shelf.add(vec![file.clone()]);
+        shelf.select_all();
+        shelf.sync_storage(root, true).unwrap();
+        assert_eq!(Shelf::restore(root, true).unwrap().entries.len(), 1);
+        shelf.sync_storage(root, false).unwrap();
+        assert_eq!(shelf.selection_count(), 1);
+        assert!(!root.join("shelf.json").exists());
+        assert!(Shelf::restore(root, false).unwrap().entries.is_empty());
+        shelf.sync_storage(root, true).unwrap();
+        assert_eq!(Shelf::restore(root, true).unwrap().entries.len(), 1);
+        assert!(Shelf::restore(root, false).unwrap().entries.is_empty());
+        assert!(!root.join("shelf.json").exists());
+        assert_eq!(fs::read_to_string(file).unwrap(), "content");
+    }
+    #[test]
+    fn bad_json_preserved() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("shelf.json");
+        fs::write(&f, "?").unwrap();
+        assert!(Shelf::load(d.path()).entries.is_empty());
+        assert_eq!(fs::read(f).unwrap(), b"?");
     }
 }

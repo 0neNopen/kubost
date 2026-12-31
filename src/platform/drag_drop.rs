@@ -97,11 +97,12 @@ impl Drop for GlobalFreeGuard {
 }
 
 fn extract_paths_from_hdrop(hdrop: HDROP) -> Vec<PathBuf> {
-    let count = unsafe { DragQueryFileW(hdrop, u32::MAX, None) };
+    let count =
+        unsafe { DragQueryFileW(hdrop, u32::MAX, None) }.min(crate::shelf_store::LIMIT as u32);
     let mut paths = Vec::with_capacity(count as usize);
     for i in 0..count {
         let len = unsafe { DragQueryFileW(hdrop, i, None) };
-        if len == 0 {
+        if len == 0 || len > 32767 {
             continue;
         }
         let mut buf = vec![0u16; len as usize + 1];
@@ -523,7 +524,7 @@ mod tests {
     #[test]
     fn hdrop_round_trips_multiple_unicode_and_emoji_paths() {
         let paths = vec![
-            PathBuf::from(r"C:\Users\user\Downloads\Materi_ドキュメント.pdf"),
+            PathBuf::from(r"C:\Samples\Materi_ドキュメント.pdf"),
             PathBuf::from(r"D:\Photos\🎉_Capture001.png"),
         ];
         let bytes = pack_hdrop_bytes(&paths);
@@ -568,6 +569,24 @@ mod tests {
         assert_eq!(res.unwrap(), 0);
     }
 
+    #[test]
+    fn file_data_object_delivers_one_ordered_unicode_batch() {
+        let files = [
+            r"C:\Shelf\a file.txt",
+            r"D:\Work\空.png",
+            r"D:\Work\song 🎵.wav",
+        ]
+        .map(PathBuf::from);
+        let object: IDataObject = FileDataObject {
+            hdrop_bytes: pack_hdrop_bytes(&files),
+        }
+        .into();
+        assert_eq!(extract_hdrop_paths(Some(&object)), files);
+        assert_eq!(
+            ALLOWED_DRAG_OUT_EFFECTS.0,
+            DROPEFFECT_COPY.0 | DROPEFFECT_LINK.0
+        );
+    }
     #[test]
     fn file_data_object_returns_distinct_hglobal_copies_and_enumerates_hdrop() {
         let paths = vec![PathBuf::from(r"C:\Temp\テスト_🎉.txt")];

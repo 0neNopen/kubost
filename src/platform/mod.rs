@@ -1,3 +1,4 @@
+pub mod brand_icon;
 pub mod drag_drop;
 pub mod icons;
 pub mod media;

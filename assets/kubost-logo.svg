@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Kubost — Kubo">
+  <defs>
+    <linearGradient id="bezel" x2="0" y2="1">
+      <stop stop-color="#212126"/><stop offset="1" stop-color="#070709"/>
+    </linearGradient>
+    <linearGradient id="facet" x2="1" y2="1">
+      <stop stop-color="#97989b"/><stop offset="1" stop-color="#36373b"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#bezel)" stroke="#56565d" stroke-width="1.25"
+        d="M1 6H63C63 11 59 12 59 18V41A17 17 0 0 1 42 58H22A17 17 0 0 1 5 41V18C5 12 1 11 1 6Z"/>
+  <path fill="url(#facet)" d="M32 13 48.5 22.5 32 32 15.5 22.5Z"/>
+  <path fill="#24252a" d="M15.5 22.5 32 32 V51 L15.5 41.5Z"/>
+  <g fill="none" stroke="#eff2f7" stroke-linejoin="round" stroke-linecap="round" stroke-width="2.25">
+    <path d="M32 13 48.5 22.5V41.5L32 51 15.5 41.5V22.5Z"/>
+    <path d="M15.5 22.5 32 32 48.5 22.5M32 32V51"/>
+  </g>
+  <g fill="#f8f9fc">
+    <rect x="-2.0625" y="-3.531" width="4.125" height="7.062" rx="2.0625" transform="matrix(1 .575758 0 1.151515 23.75 36.18)"/>
+    <rect x="-2.0625" y="-3.531" width="4.125" height="7.062" rx="2.0625" transform="matrix(1 -.575758 0 1.151515 40.25 36.18)"/>
+  </g>
+</svg>

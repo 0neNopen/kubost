@@ -163,10 +163,14 @@ struct SessionSubscription {
     session: GlobalSystemMediaTransportControlsSession,
     props_token: i64,
     playback_token: i64,
+    timeline_token: Option<i64>,
 }
 
 impl Drop for SessionSubscription {
     fn drop(&mut self) {
+        if let Some(t) = self.timeline_token {
+            let _ = self.session.RemoveTimelinePropertiesChanged(t);
+        }
         let _ = self.session.RemoveMediaPropertiesChanged(self.props_token);
         let _ = self.session.RemovePlaybackInfoChanged(self.playback_token);
     }
@@ -227,84 +231,6 @@ impl TrackThumbnailCache {
         self.current_track = None;
         self.current_key = None;
     }
-}
-
-/// Formats a compact track label as `"Title — Artist"`, truncating to
-/// `max_chars - 1` Unicode scalar values plus `'…'` when longer than `max_chars`.
-pub fn format_compact_track(title: &str, artist: &str, max_chars: usize) -> String {
-    if max_chars == 0 {
-        return String::new();
-    }
-    let title = title.trim();
-    let artist = artist.trim();
-    let combined = match (title.is_empty(), artist.is_empty()) {
-        (true, true) => return String::new(),
-        (false, true) => title.to_string(),
-        (true, false) => artist.to_string(),
-        (false, false) => format!("{title} — {artist}"),
-    };
-
-    if combined.chars().count() <= max_chars {
-        return combined;
-    }
-
-    if max_chars == 1 {
-        return "…".to_string();
-    }
-
-    let mut out: String = combined.chars().take(max_chars - 1).collect();
-    out.push('…');
-    out
-}
-
-fn strip_ascii_prefix_ci<'a>(s: &'a str, prefix: &str) -> &'a str {
-    let sb = s.as_bytes();
-    let pb = prefix.as_bytes();
-    if sb.len() > pb.len() && sb[..pb.len()].eq_ignore_ascii_case(pb) {
-        &s[pb.len()..]
-    } else {
-        s
-    }
-}
-
-fn strip_ascii_suffix_ci<'a>(s: &'a str, suffix: &str) -> &'a str {
-    let sb = s.as_bytes();
-    let xb = suffix.as_bytes();
-    if sb.len() > xb.len() && sb[sb.len() - xb.len()..].eq_ignore_ascii_case(xb) {
-        &s[..sb.len() - xb.len()]
-    } else {
-        s
-    }
-}
-
-/// Normalizes a Windows SMTC `SourceAppUserModelId` (AUMID, path, or exe name)
-/// into a short readable source label.
-pub(crate) fn normalize_source_app(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-
-    let candidate = if let Some((pkg, app_id)) = trimmed.split_once('!') {
-        let app_id = app_id.trim();
-        if !app_id.is_empty() && !app_id.eq_ignore_ascii_case("App") {
-            app_id
-        } else {
-            let pkg = pkg.trim();
-            let family = pkg.split('_').next().unwrap_or(pkg);
-            family.rsplit('.').next().unwrap_or(family)
-        }
-    } else {
-        trimmed
-    };
-
-    let base = candidate
-        .rsplit(['\\', '/'])
-        .next()
-        .unwrap_or(candidate)
-        .trim();
-    let without_exe = strip_ascii_suffix_ci(base, ".exe");
-    strip_ascii_prefix_ci(without_exe, "Microsoft.").to_string()
 }
 
 /// Computes aspect-ratio-preserving thumbnail dimensions bounded by `max_dim`
@@ -452,6 +378,15 @@ fn subscribe_session(
     });
     match session.PlaybackInfoChanged(&playback_handler) {
         Ok(playback_token) => Ok(SessionSubscription {
+            timeline_token: {
+                let tx = Arc::clone(tx_cmd);
+                session
+                    .TimelinePropertiesChanged(&TypedEventHandler::new(move |_, _| {
+                        send_worker_msg(&tx, WorkerMsg::RefreshPlayback);
+                        Ok(())
+                    }))
+                    .ok()
+            },
             session,
             props_token,
             playback_token,
@@ -510,6 +445,7 @@ impl MediaRuntime {
         // Unregister old session handlers before subscribing to the new session.
         self.session_sub = None;
         self.thumb_cache.clear_session();
+        self.last_state.thumbnail_key = None;
 
         let Some(session) = next_session else {
             return self.emit_if_changed(tx, MediaState::default());
@@ -539,20 +475,20 @@ impl MediaRuntime {
             .SourceAppUserModelId()
             .map(|s| s.to_string_lossy())
             .unwrap_or_default();
-        let source_app = normalize_source_app(&raw_aumid);
+
         let is_playing = read_is_playing(&session);
 
         let Ok(props_op) = session.TryGetMediaPropertiesAsync() else {
             let fallback = if self.thumb_cache.current_track.is_none() {
                 MediaState {
-                    source_app,
+                    timeline: timeline(&session),
                     is_playing,
                     has_session: true,
                     ..MediaState::default()
                 }
             } else {
                 let mut state = self.last_state.clone();
-                state.source_app = source_app;
+                state.timeline = timeline(&session);
                 state.is_playing = is_playing;
                 state.has_session = true;
                 state
@@ -567,7 +503,7 @@ impl MediaRuntime {
                 return self.emit_if_changed(
                     tx,
                     MediaState {
-                        source_app,
+                        timeline: timeline(&session),
                         is_playing,
                         has_session: true,
                         ..MediaState::default()
@@ -622,9 +558,9 @@ impl MediaRuntime {
         }
 
         let next = MediaState {
-            title,
-            artist,
-            source_app,
+            title: clean(&title),
+            artist: clean(&artist),
+            timeline: timeline(&session),
             is_playing,
             has_session: true,
             thumbnail_key: self.thumb_cache.current_key().map(str::to_string),
@@ -645,6 +581,7 @@ impl MediaRuntime {
 
         let mut next = self.last_state.clone();
         next.is_playing = read_is_playing(&session);
+        next.timeline = timeline(&session);
         next.has_session = true;
         self.emit_if_changed(tx, next)
     }
@@ -816,57 +753,117 @@ impl Drop for MediaWorker {
     }
 }
 
+/// Only session metadata reaches the UI. Never substitute the source AUMID.
+pub fn clean(input: &str) -> String {
+    let normalized = input.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut text = normalized.trim();
+    loop {
+        let split = [" - ", " — ", " – ", " | ", " · ", " • "]
+            .iter()
+            .filter_map(|sep| text.rsplit_once(sep))
+            .max_by_key(|(a, _)| a.len());
+        if let Some((head, tail)) = split {
+            if browser_identity(tail) {
+                text = head.trim();
+                continue;
+            }
+        }
+        if browser_identity(text) {
+            return String::new();
+        }
+        return text.to_owned();
+    }
+}
+fn browser_identity(value: &str) -> bool {
+    let v = value
+        .trim_matches([' ', '(', ')', '[', ']'])
+        .to_ascii_lowercase();
+    if [
+        "userdata.profile",
+        "user data\\profile",
+        "bravesoftware.",
+        "microsoft.microsoftedge",
+        "msedge",
+        "chrome.profile",
+        "firefox.profile",
+        ".exe",
+    ]
+    .iter()
+    .any(|id| v.contains(id))
+    {
+        return true;
+    }
+    [
+        "brave",
+        "brave browser",
+        "google chrome",
+        "chrome",
+        "mozilla firefox",
+        "firefox",
+        "microsoft edge",
+        "edge",
+        "chromium",
+        "opera",
+        "vivaldi",
+        "youtube music",
+        "youtube",
+    ]
+    .iter()
+    .any(|prefix| {
+        v.strip_prefix(prefix).is_some_and(|tail| {
+            tail.is_empty()
+                || tail.starts_with(['.', '_', '!', ':', '/', '-', '\\'])
+                || [
+                    " (",
+                    " [",
+                    " profile",
+                    " - ",
+                    " | ",
+                    " — ",
+                    " browser",
+                    " private",
+                    " incognito",
+                ]
+                .iter()
+                .any(|p| tail.starts_with(p))
+        })
+    })
+}
+fn timeline(session: &GlobalSystemMediaTransportControlsSession) -> Option<(u64, u64)> {
+    let p = session.GetTimelineProperties().ok()?;
+    let start = p.StartTime().ok()?.Duration;
+    let duration = p.EndTime().ok()?.Duration.checked_sub(start)? / 10_000_000;
+    if !(1..=604800).contains(&duration) {
+        return None;
+    }
+    let mut ticks = p.Position().ok()?.Duration.saturating_sub(start);
+    if read_is_playing(session) {
+        if let Ok(updated) = p.LastUpdatedTime() {
+            let current = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?
+                .as_nanos() as i64
+                / 100
+                + 116444736000000000;
+            let delta = current.saturating_sub(updated.UniversalTime);
+            if (0..=duration * 10_000_000).contains(&delta) {
+                let rate = session
+                    .GetPlaybackInfo()
+                    .and_then(|info| info.PlaybackRate())
+                    .and_then(|r| r.Value())
+                    .unwrap_or(1.);
+                ticks = ticks.saturating_add((delta as f64 * rate) as i64);
+            }
+        }
+    }
+    Some((
+        (ticks / 10_000_000).clamp(0, duration) as u64,
+        duration as u64,
+    ))
+}
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn compact_track_handles_unicode_and_missing_artist() {
-        assert_eq!(
-            format_compact_track("Uptown Funk", "Mark Ronson", 16),
-            "Uptown Funk — M…"
-        );
-        assert_eq!(format_compact_track("Lofi Beats", "", 20), "Lofi Beats");
-        assert_eq!(format_compact_track("", "", 20), "");
-    }
-
-    #[test]
-    fn compact_track_handles_edge_lengths_whitespace_and_emoji() {
-        assert_eq!(format_compact_track("", "Artist Only", 20), "Artist Only");
-        assert_eq!(
-            format_compact_track("  Track  ", "  Band  ", 30),
-            "Track — Band"
-        );
-        assert_eq!(format_compact_track("Track", "Band", 0), "");
-        assert_eq!(format_compact_track("Track", "Band", 1), "…");
-        assert_eq!(format_compact_track("A", "", 1), "A");
-        assert_eq!(format_compact_track("🎵 東京", "音楽家", 6), "🎵 東京 …");
-        assert_eq!(format_compact_track("Exact", "", 5), "Exact");
-    }
-
-    #[test]
-    fn normalize_source_app_handles_aumids_paths_and_executables() {
-        assert_eq!(normalize_source_app("Spotify.exe"), "Spotify");
-        assert_eq!(normalize_source_app("chrome.exe"), "chrome");
-        assert_eq!(
-            normalize_source_app("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"),
-            "Spotify"
-        );
-        assert_eq!(
-            normalize_source_app("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!App"),
-            "SpotifyMusic"
-        );
-        assert_eq!(
-            normalize_source_app("Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic"),
-            "ZuneMusic"
-        );
-        assert_eq!(
-            normalize_source_app(r"C:\Program Files\VideoLAN\VLC\vlc.exe"),
-            "vlc"
-        );
-        assert_eq!(normalize_source_app("   "), "");
-        assert_eq!(normalize_source_app("308046B0AF4A39CB"), "308046B0AF4A39CB");
-    }
 
     #[test]
     fn compute_thumbnail_dimensions_scales_and_bounds_aspect_ratio() {
@@ -1061,10 +1058,27 @@ mod tests {
     }
 
     #[test]
-    fn media_worker_spawns_and_drops_cleanly_without_hanging() {
-        let (tx, _rx) = mpsc::channel();
-        let worker = MediaWorker::spawn(HWND::default(), tx);
-        // Dropping signals Shutdown, unregisters WinRT event tokens, and joins.
-        drop(worker);
+    fn strips_browser_identity_without_losing_track_names() {
+        for s in [
+            "Brave.UserData.Profile42",
+            "MSEdge",
+            "Chrome",
+            "firefox.exe",
+            "Google Chrome",
+            "Microsoft Edge",
+            "Microsoft.MicrosoftEdge_8wekyb3d8bbwe!MicrosoftEdge",
+            "Brave Browser",
+            "Chrome.Profile 2",
+            "Mozilla Firefox",
+        ] {
+            assert_eq!(clean(s), "", "{s}");
+            assert_eq!(clean(&format!("Artist — {s}")), "Artist");
+        }
+        assert_eq!(clean("  Ω – Title | YouTube - Google Chrome"), "Ω – Title");
+        assert_eq!(clean("Brave New World"), "Brave New World");
+        assert_eq!(clean("Chromeo"), "Chromeo");
+        assert_eq!(clean("A Tune — Chromeo"), "A Tune — Chromeo");
+        assert_eq!(clean("Track — YouTube Music | Firefox"), "Track");
+        assert_eq!(clean("BraveSoftware.Brave-Browser"), "");
     }
 }

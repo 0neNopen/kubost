@@ -1,64 +1,75 @@
-# rust-notch
+<p align="center"><img src="assets/kubost-logo.svg" width="92" alt="Kubost"></p>
 
-A lightweight, pure-native **Windows 11 Dynamic Notch & persisted File Shelf** written in Rust — built directly on Win32, DirectComposition, Direct2D/DirectWrite, Windows OLE Drag-and-Drop, WinRT SMTC, and `taffy` Flexbox layout (zero WebView2 / Chromium / Electron).
+# Kubost
 
-## Highlights (v1)
+Kubost sits flush against the top of your primary Windows 11 display. A centered clock and the **Horizon Power Edge** show time and charge while you work. With playback active, a miniature cover and three moving bars take their place.
 
-- **Seamless Top-Edge Notch:** Flush at `y = 0` on the primary monitor with smooth concave top corners ("ears"), critically damped spring expand/collapse, dynamic tight `SetWindowRgn` cross-process click-through, and expanded-only Raw Input (`RIDEV_INPUTSINK`) outside-click dismissal (no global `WH_MOUSE_LL` hooks).
-- **Two-Way Persisted File Shelf:**
-  - Drag single or multiple files/folders from Explorer onto the top notch (auto-expands on drag-hover).
-  - Drag single or multi-selected items back out (`DROPEFFECT_COPY | DROPEFFECT_LINK`, never destructive move) into Explorer, browsers, or desktop apps.
-  - Reference-only storage persisted atomically in `%APPDATA%\rust-notch\shelf.json` (original files on disk are never copied, moved, or deleted), with startup auto-pruning of missing paths and lazy Windows Shell icon loading.
-- **Music Controls (Windows SMTC):** Displays active media track metadata and album art (Spotify, browsers, etc.) with Play/Pause, Previous, and Next controls.
-- **Compact System Stats:** Live clock/date, battery & charging status, and smart-polled CPU/RAM readouts (CPU/RAM polled only while the `Stats` tab is open).
-- **Primary-Monitor Fullscreen Auto-Hide:** Automatically hides during fullscreen games, videos, or presentations on the primary display while ignoring desktop shell windows and decorated maximized windows.
-- **System Tray & Autostart:** Win32 tray menu (`Hide / Show Notch`, `Start with Windows` via `HKCU\...\Run`, `Open Config`, `Exit`).
+Meet **Kubo**, the living isometric cube in the app icon and the default **Prism** style. The paired visors also identify Kubost in its shield logo, adaptive tray icon and Control Panel. Kubo unfolds from the bezel at startup, hops, blinks twice and looks around. After ten seconds without input, Kubo returns for a curious glance, a hopping quarter turn or a double blink. The two visors turn with the cube’s faces. After three minutes of stillness, Kubo settles down to sleep. Move the mouse or type to bring the clock back.
 
-## Measured Footprint (Windows 11 26H2, Intel Iris Xe)
+The same faceted mark appears in the tray and Control Panel. Choose **Orbit** for three moving orbs, **Silk** for a traveling wave or **Minimal** to keep the clock.
 
-- **Release Binary:** ~0.79 MB (`target\release\rust-notch.exe`)
-- **Idle Memory:** ~8.5 MB Working Set (~2.5 MB Task Manager Private Working Set)
-- **Idle CPU:** 0% (event-driven `GetMessageW` loop; frame timer stops once animations settle)
-- **Child / WebView2 Processes:** 0
+The **Horizon Power Edge** forms a **Beveled Diving Ribbon** along the lower rim. The two tapered tips travel equally far from the center and wrap up both corners at full charge. The edge turns emerald on connection or at full charge. On battery power, it pulses amber below 20% and coral at 10% or less. When Kubo is visible, a charging sweep brings a quick smile and an emerald crown. Low charge warms the crown and lowers the visors. Five small ticks show charge in the expanded header. The notch omits percentage text in both views. Find the exact reading under **Control Panel → Appearance**.
 
-## Build & Run
+Hover for 120 ms by default or click to open the panel. Moving away closes it. A file drag opens **Shelf** immediately.
 
-### Prerequisites
-- Windows 10/11 (x86_64)
-- Rust stable (`x86_64-pc-windows-msvc`) + Visual Studio Build Tools (C++ workload + Windows 10/11 SDK)
+| Action | Result |
+| --- | --- |
+| Drop local files | Keep up to 64 path references. Persistence is on by default. Scroll through four cards at a time with the wheel. |
+| Click an unselected card or right-click a card | Open the file or reveal it in Explorer. |
+| Click a checkbox or Ctrl+click | Toggle a card. **Select all** includes cards outside the visible row. **Deselect** or Escape clears the selection. |
+| Drag a selected card | Offer all selected files to another app in a single OLE drag. Dragging an unselected card offers just that file. |
+| Click ×, Remove or Clear all | Forget one reference, the selection or the entire shelf. Confirm within three seconds for multiple entries. Source files stay in place. |
+| Open Music | View the current Windows media session and use previous, play/pause and next. Artwork, seeking information and available commands depend on the player. |
+| Click the gear | Open the Kubost Control Panel. The tray offers the same shortcut. |
+| Left-click the tray icon | Toggle visibility. Right-click for the full menu, including Reload Config and Exit. |
 
-### Commands (PowerShell)
+## Kubost Control Panel
+
+| Page | What you can do |
+| --- | --- |
+| General | Set startup, scale, fullscreen hiding and hover delay. Click reset twice to restore defaults. |
+| Appearance | Choose Prism, Orbit, Silk or Minimal. Replay Kubo or another motif in the live preview, set idle delay, switch power animations on or off and check exact charge. |
+| Music | Toggle album color and see the current Windows track and artist. |
+| Shelf | Choose persistence, see the pinned count, clear the list with confirmation or open the configuration folder. |
+| About | Check the version, native technology and license, or open `config.toml`. |
+
+## Build and run
+
+Use stable Rust with the Windows MSVC toolchain, Visual Studio C++ build tools and a Windows SDK. The SDK resource compiler embeds the executable icon when available. A missing compiler leaves the runtime icons available.
 
 ```powershell
-# Run unit tests
-cargo test
-
-# Run linter
-cargo clippy --all-targets -- -D warnings
-
-# Build optimized release binary
-cargo build --release
-
-# Launch release binary
-Start-Process .\target\release\rust-notch.exe
+cargo build --release --offline --target-dir target/phase1-release
+.\target\phase1-release\release\kubost.exe
 ```
 
-## Configuration & Data Paths
+Offline builds require the crates in `Cargo.lock` to be present in the local Cargo cache. To populate a fresh cache on a connected build machine, run `cargo fetch --locked` once. Kubost itself runs offline. Its UI uses Rust, Win32, DirectComposition, Direct2D, DirectWrite and Taffy.
 
-- **Settings (human-edited):** `%APPDATA%\rust-notch\config.toml` (auto-created on first run; invalid edits safely fall back to defaults without overwriting your file).
-- **File Shelf state (machine-managed):** `%APPDATA%\rust-notch\shelf.json`.
-- **Optional debug log:** `%LOCALAPPDATA%\rust-notch\debug.log` (created only when `debug_log = true` in `config.toml`).
+## Local data
 
-## Architecture Overview
+Settings are stored in `%APPDATA%\kubost\config.toml`. The defaults are shown below.
 
-```text
-src/
-├── main.rs               # Entry point, single-instance mutex, Win32 loop & LIFO teardown
-├── config.rs             # TOML config loader/clamping
-├── shelf_store.rs        # Atomic shelf.json persistence & pre-drag validation
-├── core/                 # Pure-Rust state machine, spring physics & event/action enums
-├── ui/                   # Theme tokens, concave Bezier geometry, taffy Flexbox & Direct2D/DComp renderer
-└── platform/             # Win32 window/Raw Input, OLE drag-drop, Shell icons, WinRT SMTC, stats & tray
+```toml
+idle_style = "prism"
+idle_delay_secs = 10
+scale_percent = 100
+hide_in_fullscreen = true
+dynamic_album_color = true
+hover_delay_ms = 120
+power_animations = true
+persist_shelf = true
 ```
 
-Design spec and implementation plan live under [`docs/superpowers/`](docs/superpowers/).
+Use `prism`, `orbit`, `silk` or `minimal`. Choose a delay of 5, 10, 20 or 30 seconds and a scale of 90, 100, 115 or 130 percent. Hover delays are 80, 120 or 220 ms. Turning off power animations leaves the curved gauge visible. Changes apply immediately. After editing the file manually, choose **Reload Config** in the tray.
+
+`%APPDATA%\kubost\shelf.json` holds file paths when persistence is on. Turning persistence off removes this saved list and keeps the current files available until exit. Turning it back on saves the current list. Kubost stores no file payloads. Selection lasts only for the current session. Missing paths are pruned on reload, while Shelf is open and before a drag. Browser downloads must already expose a filesystem path through OLE. Virtual or remote items supplied only as data streams cannot go on the shelf.
+
+**Start with Windows** is off by default. Its source of truth is the per-user Run value named `Kubost`. To uninstall, turn it off, exit from the tray and remove the executable. Remove the Kubost data directory if you also want to discard preferences and references.
+
+## Project guide
+
+- [Agent guide](AGENTS.md)
+- [Product behavior](docs/PRD.md)
+- [Architecture and lifetimes](docs/ARCHITECTURE.md)
+- [Visual design and motion](docs/DESIGN_SYSTEM.md)
+- [Implementation and validation](docs/IMPLEMENTATION_PLAN.md)
+- [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changes](CHANGELOG.md) · [MIT license](LICENSE)

@@ -1,0 +1,691 @@
+use super::{layout::*, renderer::*};
+use crate::{
+    core::{
+        events::MediaCommand,
+        state::{Frame, MediaState, Tab},
+    },
+    platform::system::Status,
+    shelf_store::Shelf,
+};
+use std::{
+    f32::consts::{PI, TAU},
+    path::Path,
+};
+use windows::core::Result;
+
+pub struct Scene<'a> {
+    pub frame: &'a Frame,
+    pub status: &'a Status,
+    pub media: &'a MediaState,
+    pub shelf: &'a Shelf,
+    pub tab: Tab,
+    pub hover: Option<Hit>,
+    pub drag: bool,
+}
+
+pub fn draw(c: &mut Canvas, s: &Scene) -> Result<()> {
+    draw_at(c, s, (0., 0.), 1.)
+}
+pub(super) fn draw_at(c: &mut Canvas, s: &Scene, origin: (f32, f32), scale: f32) -> Result<()> {
+    let f = s.frame;
+    if f.h < 0.5 || f.slide >= 1. {
+        return Ok(());
+    }
+    c.transform(origin.0, origin.1 - f.slide * f.h * scale, scale);
+    let left = CX - f.w / 2.;
+    let right = CX + f.w / 2.;
+    let ear = (9. + 3. * f.panel).min(f.h * 0.35);
+    let h = f.h;
+    let r = (16. + 10. * f.panel).min(h - ear);
+    let k = 0.552285;
+    let shell = c.path((left - ear, 0.), true, |p| {
+        curve(
+            p,
+            (left - ear + k * ear, 0.),
+            (left, ear - k * ear),
+            (left, ear),
+        );
+        to(p, (left, h - r));
+        lower_arc(p, (left + r, h), r);
+        to(p, (right - r, h));
+        lower_arc(p, (right, h - r), r);
+        to(p, (right, ear));
+        curve(
+            p,
+            (right, ear - k * ear),
+            (right + ear - k * ear, 0.),
+            (right + ear, 0.),
+        );
+    })?;
+    c.glass(&shell, h)?;
+    let panel = ((f.panel - 0.54) / 0.46).clamp(0., 1.);
+    let compact = (1. - f.panel * 1.65).max(0.);
+    let media = (if s.tab == Tab::Music { panel } else { 0. }) + compact * f.media;
+    let art = rect(left + 19., 6., 20., 20.);
+    if media * f.wash > 0. {
+        let center = if panel > 0. {
+            COVER.center()
+        } else {
+            art.center()
+        };
+        c.wash(
+            &shell,
+            center,
+            if panel > 0. { 128. } else { 54. },
+            f.tint,
+            0.155 * f.wash * media,
+        )?;
+    }
+    let white = rgb(0xffffff);
+    let y = h - c.px * 0.65;
+    let rim = c.path((left + c.px, h - r), false, |p| {
+        curve(
+            p,
+            (left + c.px, h - r + k * r),
+            (left + r - k * r, y),
+            (left + r, y),
+        );
+        to(p, (right - r, y));
+        curve(
+            p,
+            (right - r + k * r, y),
+            (right - c.px, h - r + k * r),
+            (right - c.px, h - r),
+        );
+    })?;
+    c.stroke(&rim, white, 0.11, c.px);
+    if media > 0. {
+        c.stroke(&rim, f.tint, media * f.wash * 0.23, c.px)
+    }
+    if f.sweep >= 0. {
+        let center = left + r + 14. + f.sweep * (f.w - 2. * r - 28.);
+        let strength = (f.sweep * PI).sin() * 0.65;
+        for i in 1..=9 {
+            let d = 1.6 * i as f32;
+            c.line(
+                (center - d, y),
+                (center + d, y),
+                c.px,
+                white,
+                strength * 0.155,
+            );
+        }
+    }
+    if compact > 0. && h > 12. {
+        let ordinary = compact * (1. - f.media);
+        if f.companion > 0. {
+            c.alpha = ordinary * f.companion;
+            super::kinetic::draw(c, f, s.status.tone())?;
+        }
+        if ordinary * (1. - f.companion) > 0. && h >= 24. {
+            c.alpha = ordinary * (1. - f.companion);
+            utility(c, s, CX, 14.8, true)?;
+        }
+        if f.edge_opacity > 0. {
+            c.alpha = f.edge_opacity;
+            super::power::horizon(c, f, r, s.status)?;
+        }
+        if f.media > 0. {
+            c.alpha = compact * f.media;
+            artwork(c, s, art, 5.)?;
+            for (i, h) in f.bars.into_iter().enumerate() {
+                c.fill(
+                    rect(right - 36. + i as f32 * 5., 16. - h / 2., 2.7, h),
+                    1.35,
+                    f.tint,
+                    1.,
+                );
+            }
+        }
+    }
+    if panel > 0. {
+        let zoom = h / 190.;
+        c.transform(
+            origin.0 + CX * (1. - zoom) * scale,
+            origin.1 - f.slide * h * scale,
+            zoom * scale,
+        );
+        c.alpha = panel;
+        header(c, s)?;
+        if s.tab == Tab::Shelf {
+            shelf(c, s)?
+        } else {
+            music(c, s)?
+        }
+    }
+    c.transform(origin.0, origin.1 - f.slide * h * scale, scale);
+    c.alpha = 1.;
+    if s.drag {
+        c.stroke(&rim, rgb(BLUE), 1., 2.);
+    }
+    c.transform(0., 0., 1.);
+    Ok(())
+}
+
+fn utility(c: &mut Canvas, s: &Scene, center: f32, y: f32, compact: bool) -> Result<()> {
+    let (font, clock) = if compact { (15, 46.) } else { (13, 40.) };
+    let extra = if !compact && s.status.battery.is_some() {
+        28.
+    } else {
+        0.
+    };
+    let left = center - (clock + extra) * 0.5;
+    c.text(
+        &s.status.clock,
+        rect(left, y - 12., clock, 24.),
+        font,
+        true,
+        true,
+        WHITE,
+    )?;
+    if !compact {
+        super::power::ticks(c, left + clock + 9., y, s.status);
+    }
+    Ok(())
+}
+
+fn header(c: &mut Canvas, s: &Scene) -> Result<()> {
+    let glass = rect(29., 9., 134., 31.);
+    c.fill(glass, 15.5, rgb(WHITE), 0.055);
+    c.outline(glass, 15.5, rgb(WHITE), 0.07, c.px);
+    for (i, (tab, label)) in [(Tab::Shelf, "Shelf"), (Tab::Music, "Music")]
+        .into_iter()
+        .enumerate()
+    {
+        let active = tab == s.tab;
+        let hover = s.hover == Some(Hit::Tab(tab));
+        if active || hover {
+            c.fill(TABS[i], 12.5, rgb(WHITE), if active { 0.14 } else { 0.055 });
+            c.outline(TABS[i].inset(0.35), 12., rgb(WHITE), 0.08, c.px);
+        }
+        c.text(
+            label,
+            TABS[i],
+            12,
+            true,
+            true,
+            if active { WHITE } else { SECONDARY },
+        )?;
+    }
+    utility(c, s, 334., 24.5, false)?;
+    if s.hover == Some(Hit::Gear) {
+        c.fill(GEAR, 14., rgb(WHITE), 0.09)
+    }
+    let (x, y) = GEAR.center();
+    let point = |t: f32, r: f32| (x + r * t.cos(), y + r * t.sin());
+    let gear = c.path(point(-0.16, 7.35), true, |p| {
+        for i in 0..8 {
+            let a = i as f32 * TAU / 8.;
+            for (d, r) in [(-0.16, 7.35), (0.16, 7.35), (0.25, 5.7), (0.54, 5.7)] {
+                to(p, point(a + d, r))
+            }
+        }
+    })?;
+    c.stroke(&gear, rgb(SECONDARY), 1., 1.2);
+    c.outline(
+        rect(x - 2.4, y - 2.4, 4.8, 4.8),
+        2.4,
+        rgb(SECONDARY),
+        1.,
+        1.3,
+    );
+    c.line((31., 46.), (409., 46.), c.px, rgb(WHITE), 0.075);
+    Ok(())
+}
+fn artwork(c: &Canvas, s: &Scene, r: Rect, radius: f32) -> Result<()> {
+    let tint = s.frame.tint;
+    c.fill(r, radius, rgb(WHITE), 0.055);
+    let shown = if let Some(key) = &s.media.thumbnail_key {
+        c.image(Path::new(key), r, radius)?
+    } else {
+        false
+    };
+    if !shown {
+        let (x, y) = r.center();
+        let k = r.w / 32.;
+        for (dx, dy) in [(-4., -6.), (6., -8.)] {
+            let a = x + k * dx;
+            let b = y + k * dy;
+            c.line((a, b), (a, b + 12. * k), 1.6 * k, tint, 1.);
+            c.fill(
+                rect(a - 5. * k, b + 10. * k, 5.8 * k, 4.6 * k),
+                2.3 * k,
+                tint,
+                1.,
+            );
+        }
+        c.line(
+            (x - 4. * k, y - 6. * k),
+            (x + 6. * k, y - 8. * k),
+            2.5 * k,
+            tint,
+            1.,
+        );
+    }
+    c.outline(r.inset(0.4), radius, tint, 0.36, 0.8);
+    Ok(())
+}
+fn time(t: u64) -> String {
+    format!("{}:{:02}", t / 60, t % 60)
+}
+fn music(c: &mut Canvas, s: &Scene) -> Result<()> {
+    let m = s.media;
+    if !m.has_session {
+        artwork(c, s, rect(CX - 18., 75., 36., 36.), 10.)?;
+        return c.text(
+            "Nothing playing",
+            rect(72., 118., 296., 25.),
+            14,
+            true,
+            true,
+            SECONDARY,
+        );
+    }
+    artwork(c, s, COVER, 12.)?;
+    c.text(
+        if m.title.is_empty() {
+            "Untitled"
+        } else {
+            &m.title
+        },
+        TITLE,
+        17,
+        true,
+        false,
+        WHITE,
+    )?;
+    c.text(&m.artist, ARTIST, 13, false, false, SECONDARY)?;
+    for (r, cmd) in CONTROLS {
+        let (x, y) = r.center();
+        let hover = s.hover == Some(Hit::Control(cmd));
+        if cmd == MediaCommand::TogglePlayPause {
+            c.fill(r, 16., rgb(WHITE), if hover { 0.98 } else { 0.90 });
+            let ink = rgb(0x111115);
+            if m.is_playing {
+                for dx in [-4.6, 1.2] {
+                    c.fill(rect(x + dx, y - 6., 3.4, 12.), 1.2, ink, 1.);
+                }
+            } else {
+                c.polygon(&[(x - 4., y - 6.), (x + 6., y), (x - 4., y + 6.)], ink, 1.)?;
+            }
+        } else {
+            let d = if cmd == MediaCommand::Previous {
+                -1.
+            } else {
+                1.
+            };
+            if hover {
+                c.fill(r, 15., rgb(WHITE), 0.09)
+            }
+            c.polygon(
+                &[
+                    (x - 5. * d, y - 5.5),
+                    (x + 3.5 * d, y),
+                    (x - 5. * d, y + 5.5),
+                ],
+                rgb(WHITE),
+                1.,
+            )?;
+            c.line(
+                (x + 4.7 * d, y - 4.7),
+                (x + 4.7 * d, y + 4.7),
+                1.8,
+                rgb(WHITE),
+                1.,
+            );
+        }
+    }
+    if let Some((elapsed, total)) = m.timeline.filter(|t| t.1 > 0) {
+        let w = SEEK.w * (elapsed.min(total) as f32 / total as f32);
+        c.fill(SEEK, 1.5, rgb(WHITE), 0.14);
+        if w > 0. {
+            c.fill(Rect { w, ..SEEK }, 1.5, s.frame.tint, 1.)
+        }
+        c.text(
+            &time(elapsed),
+            rect(36., 154., 60., 21.),
+            11,
+            false,
+            false,
+            SECONDARY,
+        )?;
+        c.text(
+            &time(total),
+            rect(361., 154., 47., 21.),
+            11,
+            false,
+            true,
+            SECONDARY,
+        )?;
+    }
+    Ok(())
+}
+fn shelf(c: &mut Canvas, s: &Scene) -> Result<()> {
+    let len = s.shelf.entries.len();
+    let blue = rgb(BLUE);
+    if s.drag {
+        c.fill(rect(25., 51., 390., 125.), 16., blue, 0.065);
+        c.outline(rect(25., 51., 390., 125.), 16., blue, 0.95, 1.45);
+    }
+    if len == 0 {
+        let stroke = if s.drag { blue } else { rgb(SECONDARY) };
+        c.line((CX, 85.), (CX, 103.), 2., stroke, 1.);
+        for dx in [-7., 7.] {
+            c.line((CX, 103.), (CX + dx, 96.), 2., stroke, 1.);
+        }
+        c.line((CX - 12., 111.), (CX + 12., 111.), 2., stroke, 1.);
+        return c.text(
+            if s.drag {
+                "Release to add files"
+            } else {
+                "Drop files here"
+            },
+            rect(80., 120., 280., 27.),
+            14,
+            true,
+            true,
+            SECONDARY,
+        );
+    }
+    let count = s.shelf.selection_count();
+    let label = if count > 0 {
+        format!("{count} selected")
+    } else if s.drag {
+        "Release to add files".into()
+    } else if len == 1 {
+        "1 file".into()
+    } else if len > 4 {
+        format!("{}–{} of {len} files", s.shelf.first + 1, s.shelf.first + 4)
+    } else {
+        format!("{len} files")
+    };
+    c.text(
+        &label,
+        COUNT,
+        12,
+        true,
+        false,
+        if count > 0 {
+            0x71b8ff
+        } else if s.drag {
+            WHITE
+        } else {
+            SECONDARY
+        },
+    )?;
+    let action = if s.shelf.armed_until.is_some() {
+        "Confirm?"
+    } else if count > 0 {
+        "Remove"
+    } else {
+        "Clear all"
+    };
+    for (r, hit, text) in [
+        (
+            SELECT_ALL,
+            Hit::SelectAll,
+            if s.shelf.all_selected() {
+                "Deselect"
+            } else {
+                "Select all"
+            },
+        ),
+        (REMOVE_OR_CLEAR, Hit::RemoveOrClear, action),
+    ] {
+        let over = s.hover == Some(hit);
+        if over {
+            c.fill(r, 10., rgb(WHITE), 0.09)
+        }
+        c.text(
+            text,
+            r,
+            12,
+            true,
+            true,
+            if over { WHITE } else { SECONDARY },
+        )?;
+    }
+    c.line((326., 56.), (326., 66.), c.px, rgb(WHITE), 0.15);
+    for (offset, r) in cards().into_iter().enumerate() {
+        let i = s.shelf.first + offset;
+        let Some(entry) = s.shelf.entries.get(i) else {
+            break;
+        };
+        let hover = matches!(s.hover,Some(Hit::Card(n)|Hit::Remove(n)|Hit::Check(n)) if i==n);
+        let selected = s.shelf.selected(i);
+        if selected {
+            c.fill(r, 13., blue, 0.12);
+            c.outline(r.inset(0.75), 12.25, blue, 1., 1.5);
+        } else {
+            c.fill(r, 13., rgb(WHITE), if hover { 0.104 } else { 0.045 });
+            c.outline(r, 13., rgb(WHITE), 0.09, c.px);
+        }
+        if hover || count > 0 {
+            let box_rect = check(r);
+            let (x, y) = box_rect.center();
+            if selected {
+                c.fill(box_rect, 4.5, blue, 1.);
+                c.line((x - 3.8, y), (x - 1., y + 2.8), 1.8, rgb(0xffffff), 1.);
+                c.line((x - 1., y + 2.8), (x + 4.2, y - 3.), 1.8, rgb(0xffffff), 1.);
+            } else {
+                c.fill(box_rect, 4.5, rgb(WHITE), 0.04);
+                c.outline(
+                    box_rect.inset(0.65),
+                    4.,
+                    rgb(WHITE),
+                    if s.hover == Some(Hit::Check(i)) {
+                        0.95
+                    } else {
+                        0.4
+                    },
+                    1.25,
+                );
+            }
+        }
+        let icon = icon(r);
+        if !c.image(&entry.path, icon, 4.)? {
+            let paper = icon.inset(3.);
+            c.outline(paper, 5., rgb(SECONDARY), 1., 1.5);
+            for dy in [8., 13., 18.] {
+                c.line(
+                    (paper.x + 6., paper.y + dy),
+                    (paper.x + 18., paper.y + dy),
+                    1.4,
+                    rgb(SECONDARY),
+                    1.,
+                )
+            }
+        }
+        if hover {
+            let remove = remove(r);
+            let (x, y) = remove.center();
+            c.fill(
+                remove,
+                9.5,
+                rgb(WHITE),
+                if s.hover == Some(Hit::Remove(i)) {
+                    0.21
+                } else {
+                    0.09
+                },
+            );
+            for d in [-3., 3.] {
+                c.line((x - 3., y - d), (x + 3., y + d), 1.35, rgb(WHITE), 1.)
+            }
+        }
+        c.text(&entry.label, name(r), 12, true, true, WHITE)?;
+        c.text(&entry.size, size(r), 11, false, true, MUTED)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{config::Config, core::state::State, shelf_store::Entry};
+    use windows::Win32::Foundation::HWND;
+    #[test]
+    fn warp_resolves_the_power_edge_and_all_motifs() -> Result<()> {
+        use crate::config::IdleStyle;
+        let mut gpu = Renderer::new(HWND::default(), WIDTH, HEIGHT, 2., true)?;
+        let stride = gpu.width as usize;
+        let mut render = |frame: &Frame, level| {
+            let scene = Scene {
+                frame,
+                status: &Status {
+                    clock: "09:41".into(),
+                    battery: Some(level),
+                    charging: false,
+                },
+                media: &MediaState::default(),
+                shelf: &Shelf::default(),
+                drag: false,
+                tab: Tab::Shelf,
+                hover: None,
+            };
+            gpu.draw(true, |c| draw(c, &scene))
+        };
+        let mut state = State::new(Config::default(), 1);
+        state.step(1130, 0);
+        let f = state.step(1600, 0);
+        // Sample the centerline, clear of the end caps and corner tangents.
+        let at = |data: &[u8], x: usize| -> [u8; 3] {
+            let i = 4 * (62 * stride + 2 * x);
+            data[i..i + 3].try_into().unwrap()
+        };
+        let half = render(&f, 50)?;
+        for x in [185, 220, 255] {
+            assert!(at(&half, x)[0] > 100);
+        }
+        for x in [170, 270] {
+            assert!(at(&half, x)[0] < 65);
+        }
+        assert!(at(&render(&f, 0)?, 170)[0] < 65);
+        let full = render(&f, 100)?;
+        assert!(at(&full, 270)[1] > 170 && at(&full, 270)[2] < 85);
+        let amber = at(&render(&f, 19)?, 220);
+        let coral = at(&render(&f, 10)?, 220);
+        assert!(amber[2] > 200 && amber[1] > 130);
+        assert!(coral[2] > 200 && coral[1] < 100);
+        // Interior pixels, including the whole clock, must stay identical.
+        // Only the rim can vary with the reading.
+        for n in [0, 8, 20, 50, 85, 100] {
+            let image = render(&f, n)?;
+            for y in 0..57 {
+                let from = (y * stride + 320) * 4;
+                assert!(
+                    image[from..from + 960] == half[from..from + 960],
+                    "percentage text leaked at {n}"
+                );
+            }
+        }
+        for x in [292, 587] {
+            assert!(
+                full[4 * (51 * stride + x) + 1] > 150,
+                "corner at {x} is unfilled"
+            );
+        }
+        for x in [284, 595] {
+            assert!(
+                full[4 * (39 * stride + x) + 1] < 130,
+                "bevel tip should fade"
+            );
+        }
+        // Both sweeping highlights follow the same circular centerline
+        // beyond the horizontal join, with no extra light in the center.
+        for effect in [
+            crate::core::power::Effect::Completion(0.90),
+            crate::core::power::Effect::Surge(0.90),
+        ] {
+            let mut moving = f.clone();
+            moving.power = effect;
+            let shimmer = render(&moving, 100)?;
+            for xs in [286..305, 575..594] {
+                assert!(xs.into_iter().any(|x| (41..60).any(|y| {
+                    let i = 4 * (y * stride + x);
+                    shimmer[i + 2] > 130 && full[i + 1] > 150
+                })));
+            }
+            assert_eq!(at(&shimmer, 220), at(&full, 220));
+        }
+        state.playback(1610, true);
+        state.step(1610, 0);
+        let media = render(&state.step(2000, 0), 100)?;
+        assert!(at(&media, 200)[1] < 65);
+        for style in [IdleStyle::Prism, IdleStyle::Orbit, IdleStyle::Silk] {
+            let mut s = State::new(
+                Config {
+                    idle_style: style,
+                    ..Config::default()
+                },
+                1,
+            );
+            let rest = render(&s.step(10000, 10000), 50)?;
+            let due = s.next;
+            s.step(due, due);
+            let moving = render(&s.step(due + 145, due + 145), 50)?;
+            assert!(rest != moving, "{style:?} stayed still");
+            let settled = render(&s.step(due + 500, due + 500), 50)?;
+            assert!(rest == settled, "{style:?} did not return to rest");
+        }
+        Ok(())
+    }
+    #[test]
+    fn warp_renders_compact_and_expanded_at_fractional_dpi() -> Result<()> {
+        let mut state = State::new(Config::default(), 4);
+        let mut gpu = Renderer::new(HWND::default(), WIDTH, HEIGHT, 1.25, true)?;
+        let status = Status {
+            clock: "09:41".into(),
+            battery: Some(100),
+            charging: true,
+        };
+        let mut shelf = Shelf::default();
+        for i in 0..4 {
+            shelf.entries.push(Entry {
+                label: "An exceptionally long document.pdf".into(),
+                size: "1.8 MB".into(),
+                path: format!("item{i}").into(),
+            })
+        }
+        let media = MediaState {
+            has_session: true,
+            title: "日曜 🎧 ".repeat(90),
+            artist: "Ensemble".repeat(90),
+            timeline: Some((42, 284)),
+            thumbnail_key: Some("cover".into()),
+            ..Default::default()
+        };
+        gpu.upload("cover".into(), 32, 32, &[30, 145, 224, 255].repeat(1024))?;
+        assert!(gpu.upload("bad".into(), 200, 200, &[0; 32]).is_err());
+        shelf.select_all();
+        for (i, tab) in [Tab::Shelf, Tab::Music, Tab::Shelf].into_iter().enumerate() {
+            let t = (i as u64 + 1) * 2000;
+            if i > 0 {
+                state.open(tab)
+            }
+            state.step(t, 0);
+            let frame = state.step(t + 500, 0);
+            let scene = Scene {
+                frame: &frame,
+                status: &status,
+                media: &media,
+                shelf: &shelf,
+                drag: i == 2,
+                tab,
+                hover: Some(Hit::Remove(1)),
+            };
+            let data = gpu.draw(true, |c| draw(c, &scene))?;
+            let alpha = |x: usize, y: usize| data[(y * gpu.width as usize + x) * 4 + 3];
+            assert_eq!(alpha(275, 0), 255);
+            assert_eq!(alpha(0, 120), 0);
+            assert_eq!(alpha(275, 110), if i == 0 { 0 } else { 255 });
+            assert!(data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[3] > 0 && p[3] < 255));
+            assert!(data.as_chunks::<4>().0.iter().any(|p| p[2] > 180));
+        }
+        Ok(())
+    }
+}

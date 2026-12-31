@@ -1,0 +1,689 @@
+//! Isolated verification. No tray, startup key, SMTC sessions, profile store,
+//! foreground observation, desktop capture, or interaction with other apps.
+use kubost::{
+    config::{Config, IdleStyle},
+    core::{
+        events::AppEvent,
+        state::{MediaState, Mode, State, Tab, NEVER},
+    },
+    platform::{
+        drag_drop::register_drop_target,
+        icons::IconWorker,
+        media,
+        system::Status,
+        window::{self, Ole, Window},
+    },
+    shelf_store::Shelf,
+    ui::{
+        layout::{Hit, WIDTH},
+        notch::{self, Scene},
+        renderer::{live_targets, Renderer},
+        ribbon::Ribbon,
+        settings_window as prefs,
+    },
+};
+use std::{
+    env, fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+use windows::Win32::{
+    Foundation::FILETIME,
+    System::Threading::{GetCurrentProcess, GetProcessTimes},
+    UI::WindowsAndMessaging::*,
+};
+type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn status() -> Status {
+    Status {
+        clock: "09:41".into(),
+        battery: Some(76),
+        charging: false,
+    }
+}
+
+// A miniature printed landscape, generated from scratch for the artwork fixture.
+fn landscape(n: usize, cool: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    for y in 0..n {
+        for x in 0..n {
+            let u = x as f32 / n as f32;
+            let v = y as f32 / n as f32;
+            let mut c = [239., 86. + v * 139., 61. + v * 68.];
+            if (u - 0.66).hypot(v - 0.35) < 0.174 {
+                c = [255., 227., 165.]
+            }
+            for (i, (h, a)) in [(0.52, 0.1), (0.65, 0.08), (0.8, 0.06)]
+                .into_iter()
+                .enumerate()
+            {
+                let t = u * 7.5 + i as f32 * 2.2;
+                if v > h + a * (t.sin() + 0.41 * (t * 2.4).sin() + 0.08 * (t * 13.).cos()) {
+                    c = [[168., 61., 53.], [91., 39., 50.], [31., 26., 40.]][i];
+                }
+            }
+            if cool {
+                c.swap(0, 2)
+            }
+            let grain = ((x * 131 + y * 197 + x * y * 17) % 9) as f32 - 4.;
+            out.extend([c[2], c[1], c[0]].map(|x| (x + grain) as u8));
+            out.push(255);
+        }
+    }
+    out
+}
+// Write just our premultiplied swap-chain pixels over an opaque, neutral matte.
+fn bitmap(path: &Path, bytes: &[u8], width: usize, w: usize, h: usize) -> io::Result<()> {
+    let mut f = fs::File::create(path)?;
+    f.write_all(b"BM")?;
+    for d in [
+        (54 + w * h * 4) as u32,
+        0,
+        54,
+        40,
+        w as u32,
+        h as u32,
+        0x00200001,
+        0,
+        (w * h * 4) as u32,
+        0,
+        0,
+        0,
+        0,
+    ] {
+        f.write_all(&d.to_le_bytes())?;
+    }
+    let mut out = Vec::with_capacity(w * h * 4);
+    for row in (0..h).rev() {
+        let start = (row * width + (width - w) / 2) * 4;
+        for px in bytes[start..start + w * 4].as_chunks::<4>().0 {
+            for (channel, bg) in [218, 207, 196].iter().enumerate() {
+                out.push((px[channel] as u32 + bg * (255 - px[3] as u32) / 255).min(255) as u8)
+            }
+            out.push(255);
+        }
+    }
+    f.write_all(&out)
+}
+fn snap(dir: &Path, name: &str, r: &mut Ribbon, ms: u64, idle: u64) -> Outcome {
+    let frame = r.state.step(ms, idle);
+    let data = r.snapshot(&frame, true)?;
+    let (w, h) = if frame.panel > 0. {
+        (880, 384)
+    } else {
+        (520, 96)
+    };
+    bitmap(&dir.join(format!("{name}.bmp")), &data, 880, w, h)?;
+    // Re-render the identical frame at high DPI, preserving true contour and
+    // face coverage. Never scale up raster captures or sample desktop pixels.
+    if name.starts_with("kubo-")
+        || matches!(
+            name,
+            "05-centered-60"
+                | "08-full-rest"
+                | "10-low-beat"
+                | "12-critical-beat"
+                | "07b-shimmer-wrap"
+                | "11-low-rest"
+                | "13-critical-rest"
+        )
+    {
+        let scene = Scene {
+            frame: &frame,
+            status: &r.status,
+            media: &r.media,
+            shelf: &r.shelf,
+            tab: r.state.tab,
+            hover: None,
+            drag: false,
+        };
+        let mut detail = Renderer::new(Default::default(), WIDTH, 38., 6., true)?;
+        let px = detail.draw(true, |c| notch::draw(c, &scene))?;
+        bitmap(
+            &dir.join(format!("detail-{name}.bmp")),
+            &px,
+            detail.width as usize,
+            1128,
+            228,
+        )?;
+    };
+    Ok(())
+}
+fn captures(dir: &Path) -> Outcome {
+    let temp = tempfile::tempdir()?;
+    let mut r = Ribbon::create(Config::default(), status(), Shelf::default(), 1, 2., true)?;
+    snap(dir, "01-boot-line", &mut r, 195, 0)?;
+    snap(dir, "02-boot-unfold", &mut r, 383, 0)?;
+    snap(dir, "03-boot-blink", &mut r, 548, 0)?;
+    snap(dir, "03b-boot-hop", &mut r, 603, 0)?;
+    snap(dir, "03c-boot-glance", &mut r, 849, 0)?;
+    r.state.step(1130, 0);
+    snap(dir, "04-active", &mut r, 1700, 0)?;
+
+    r.set_status(
+        1800,
+        Status {
+            battery: Some(60),
+            ..status()
+        },
+    );
+    snap(dir, "05-centered-60", &mut r, 1800, 0)?;
+    for (ms, name, level, charging, offset) in [
+        (2000, "06-charging-surge", 85, true, 445),
+        (3000, "07-full-shimmer", 100, true, 590),
+        (3900, "07b-shimmer-wrap", 100, true, 0),
+        (4200, "08-full-rest", 100, true, 0),
+        (4500, "09-boundary-20", 20, false, 0),
+        (5000, "10-low-beat", 18, false, 120),
+        (5700, "11-low-rest", 18, false, 0),
+        (6000, "12-critical-beat", 8, false, 435),
+        (6700, "13-critical-rest", 8, false, 0),
+    ] {
+        r.set_status(
+            ms,
+            Status {
+                battery: Some(level),
+                charging,
+                ..status()
+            },
+        );
+        snap(dir, name, &mut r, ms + offset, 0)?;
+    }
+    r.set_status(7000, status());
+
+    for (style, still, burst, offset) in [
+        (IdleStyle::Prism, "14-prism", "15-prism-turn", 91),
+        (IdleStyle::Orbit, "16-orbit", "17-orbit-swap", 89),
+        (IdleStyle::Silk, "18-silk", "19-silk-soliton", 175),
+    ] {
+        r.state = State::new(
+            Config {
+                idle_style: style,
+                ..Config::default()
+            },
+            1,
+        );
+        r.state.battery(0, r.status.battery, r.status.charging);
+        r.state.step(1400, 0);
+        r.state.step(10000, 10000);
+        snap(dir, still, &mut r, 10500, 10500)?;
+        let due = r.state.next;
+        r.state.step(due, due);
+        snap(dir, burst, &mut r, due + offset, due + offset)?;
+    }
+    r.state.config.idle_style = IdleStyle::Prism;
+    r.set_status(
+        21000,
+        Status {
+            battery: Some(17),
+            ..status()
+        },
+    );
+    snap(dir, "20-prism-low", &mut r, 21120, 21120)?;
+    r.set_status(
+        22500,
+        Status {
+            battery: Some(8),
+            ..status()
+        },
+    );
+    snap(dir, "21-prism-critical", &mut r, 22620, 22620)?;
+    r.set_status(23000, status());
+    // Deterministic seeds enter each real scheduler gesture on its deadline.
+    for (seed, name, offset) in [
+        (5, "kubo-look", 175),
+        (5, "kubo-blink", 260),
+        (1, "kubo-turn", 91),
+        (2, "kubo-double", 80),
+    ] {
+        r.state = State::new(Config::default(), seed);
+        r.state.battery(0, r.status.battery, r.status.charging);
+        r.state.step(24000, 24000);
+        let t = r.state.next;
+        r.state.step(t, t);
+        snap(dir, name, &mut r, t + offset, t + offset)?;
+    }
+    r.state = State::new(Config::default(), 1);
+    r.state.battery(0, r.status.battery, r.status.charging);
+    snap(dir, "kubo-rest", &mut r, 34000, 34000)?;
+    for (name, n, charging, t, offset) in [
+        ("kubo-charging", 76, true, 35000, 400),
+        ("kubo-full", 100, true, 36000, 550),
+        ("kubo-low", 18, false, 37500, 120),
+        ("kubo-critical", 8, false, 38500, 120),
+    ] {
+        r.set_status(
+            t,
+            Status {
+                battery: Some(n),
+                charging,
+                ..status()
+            },
+        );
+        snap(dir, name, &mut r, t + offset, t + offset)?;
+    }
+    r.set_status(40000, status());
+    r.state.step(180000, 180000);
+    snap(dir, "kubo-sleep", &mut r, 180600, 180600)?;
+    r.state.step(181000, 0);
+    let cover = landscape(128, false);
+    let key = "media:thumb:probe";
+    r.upload(key.into(), 128, 128, cover)?;
+    r.track(
+        182000,
+        MediaState {
+            title: media::clean("Tidal Light — Google Chrome"),
+            artist: media::clean("Juniper Vale | Brave.UserData.Profile1"),
+            thumbnail_key: Some(key.into()),
+            has_session: true,
+            is_playing: true,
+            timeline: Some((86, 233)),
+        },
+    );
+    let session = r.media.clone();
+    r.state.step(182000, 0);
+    snap(dir, "23-media", &mut r, 182635, 0)?;
+    r.state.open(Tab::Music);
+    r.state.step(183000, 0);
+    snap(dir, "24-music", &mut r, 183600, 0)?;
+    r.track(
+        184000,
+        MediaState {
+            title: "Morning Light".into(),
+            artist: media::clean("MSEdge"),
+            has_session: true,
+            ..Default::default()
+        },
+    );
+    snap(dir, "25-no-art", &mut r, 184600, 0)?;
+    r.track(185000, MediaState::default());
+    snap(dir, "26-no-session", &mut r, 185000, 0)?;
+    r.state.open(Tab::Shelf);
+    snap(dir, "27-empty-shelf", &mut r, 185010, 0)?;
+    let files =
+        ["Coast.bmp", "Brief.txt", "Field recordings.zip", "Dusk.bmp"].map(|n| temp.path().join(n));
+    for (i, path) in files.iter().enumerate() {
+        if i == 0 || i == 3 {
+            bitmap(path, &landscape(256, i == 3), 256, 256, 256)?;
+        } else {
+            fs::File::create(path)?.set_len(if i == 1 { 4382 } else { 1887437 })?;
+        }
+    }
+    r.shelf.add(files.to_vec());
+    r.shelf.save(temp.path())?;
+    let (tx, rx) = mpsc::channel();
+    let icons = IconWorker::spawn(r.window.hwnd, tx);
+    icons.request_icons(files.to_vec());
+    for _ in 0..4 {
+        if let AppEvent::IconLoaded {
+            path,
+            width,
+            height,
+            bgra,
+        } = rx.recv_timeout(Duration::from_secs(8))?
+        {
+            r.upload(path, width, height, bgra)?
+        }
+    }
+    r.hover = Some(Hit::Remove(1));
+    snap(dir, "28-shelf", &mut r, 186000, 0)?;
+    r.shelf.toggle_select(0);
+    r.shelf.toggle_select(2);
+    snap(dir, "29-shelf-multiple", &mut r, 186050, 0)?;
+    r.shelf.select_all();
+    snap(dir, "30-shelf-all", &mut r, 186100, 0)?;
+    assert!(!r.shelf.remove_or_clear(186120));
+    snap(dir, "31-shelf-confirm", &mut r, 186150, 0)?;
+    r.shelf.deselect_all();
+    r.hover = None;
+    r.state.drag(true, 186200);
+    snap(dir, "32-drop", &mut r, 186500, 0)?;
+    r.state.drag(false, 186600);
+    r.state.open(Tab::Shelf);
+    for (i, (name, n, charging)) in [
+        ("33-header-charging", 72, true),
+        ("34-header-low", 17, false),
+        ("35-header-critical", 9, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let now = 187000 + i as u64 * 100;
+        r.set_status(
+            now,
+            Status {
+                battery: Some(n),
+                charging,
+                ..status()
+            },
+        );
+
+        snap(dir, name, &mut r, now, 0)?;
+    }
+    let win = Window::settings()?;
+    let mut renderer = Renderer::new(win.hwnd, prefs::W, prefs::H, 2., false)?;
+    let panel_status = Status {
+        battery: Some(84),
+        ..status()
+    };
+    let mut cfg = Config::default();
+    for (page, name) in prefs::PAGES.into_iter().zip([
+        "36-general",
+        "37-appearance",
+        "38-music",
+        "39-shelf",
+        "40-about",
+    ]) {
+        let panel = prefs::Panel::on(page);
+        let view = prefs::View {
+            cfg: &cfg,
+            status: &panel_status,
+            media: &session,
+            count: r.shelf.entries.len(),
+            startup: false,
+        };
+        let data = renderer.draw(true, |c| panel.draw(c, &view, 0))?;
+        bitmap(&dir.join(format!("{name}.bmp")), &data, 1280, 1280, 920)?;
+    }
+    for (i, style) in IdleStyle::ALL.into_iter().enumerate().skip(1) {
+        let mut panel = prefs::Panel::on(prefs::Page::Appearance);
+        panel.click(&mut cfg, 4, 0, 391. + 59. * i as f32, 222.);
+        assert_eq!(cfg.idle_style, style);
+        let view = prefs::View {
+            cfg: &cfg,
+            status: &panel_status,
+            media: &session,
+            count: 4,
+            startup: false,
+        };
+        let data = renderer.draw(true, |c| panel.draw(c, &view, 169))?;
+        bitmap(
+            &dir.join(format!(
+                "4{}-preview-{}.bmp",
+                i,
+                style.label().to_lowercase()
+            )),
+            &data,
+            1280,
+            1280,
+            920,
+        )?;
+    }
+
+    // Composite the actual bottom-up alpha tray DIBs on synthetic taskbars.
+    for (light, name, matte) in [(false, "tray-dark", 24), (true, "tray-light", 244)] {
+        for size in [16_usize, 20, 32] {
+            let dib = kubost::platform::brand_icon::tray_bitmap_at(light, size);
+            let mut pixels = Vec::new();
+            for row in dib[40..40 + size * size * 4].chunks_exact(size * 4).rev() {
+                for p in row.as_chunks::<4>().0 {
+                    let alpha = u32::from(p[3]);
+                    let v = (u32::from(p[0]) * alpha + matte * (255 - alpha)) / 255;
+                    pixels.extend([v as u8, v as u8, v as u8, 255]);
+                }
+            }
+            let base = if size == 32 {
+                name.to_string()
+            } else {
+                format!("{name}-{size}")
+            };
+            bitmap(&dir.join(format!("{base}.bmp")), &pixels, size, size, size)?;
+        }
+    }
+    Ok(())
+}
+fn cpu() -> Outcome<u64> {
+    let mut birth = FILETIME::default();
+    let mut exit = birth;
+    let mut kernel = birth;
+    let mut user = birth;
+    unsafe {
+        GetProcessTimes(
+            GetCurrentProcess(),
+            &mut birth,
+            &mut exit,
+            &mut kernel,
+            &mut user,
+        )?;
+    }
+    let ticks = |v: FILETIME| ((v.dwHighDateTime as u64) << 32) | v.dwLowDateTime as u64;
+    Ok(ticks(kernel) + ticks(user))
+}
+fn pump(r: &mut Ribbon, base: u64, idle: u64, duration: u64) -> Outcome<u64> {
+    let mut wakes = 0;
+    let clock = Instant::now();
+    loop {
+        let elapsed = clock.elapsed().as_millis() as u64;
+        if elapsed >= duration {
+            break;
+        }
+        let now = base + elapsed;
+        // Exercise the production idle API while keeping expression timing synthetic.
+        if !r.state.hidden() {
+            let _ = std::hint::black_box(kubost::platform::system::idle_ms());
+        }
+        let deadline = r.advance(now, idle + elapsed)?;
+        window::schedule(r.window.hwnd, now, deadline.min(base + duration));
+        unsafe {
+            let mut m = MSG::default();
+            if GetMessageW(&mut m, None, 0, 0).0 <= 0 {
+                return Err("unexpected quit".into());
+            }
+            let _ = TranslateMessage(&m);
+            DispatchMessageW(&m);
+            wakes += 1;
+        }
+    }
+    window::schedule(r.window.hwnd, base + duration, NEVER);
+    Ok(wakes)
+}
+fn measure(r: &mut Ribbon, base: u64, idle: u64, label: &str) -> Outcome {
+    println!("sample {label}");
+    io::stdout().flush()?;
+    let count = r.frames;
+    let start = Instant::now();
+    let before = cpu()?;
+    let wakes = pump(r, base, idle, if label == "Critical" { 3000 } else { 5000 })?;
+    let delta = cpu()? - before;
+    println!(
+        "{label} elapsed={} ms cpu={:.4} ms draws={} messages={wakes}",
+        start.elapsed().as_millis(),
+        delta as f64 / 10000.,
+        r.frames - count
+    );
+    assert_eq!(count, r.frames);
+    Ok(())
+}
+fn verify_panel(r: &mut Ribbon, now: u64) -> Outcome {
+    let base = live_targets();
+    let before = r.gpu.as_ref().unwrap().memory()?;
+    let mut draws = 0;
+    for _ in 0..5 {
+        let mut p = prefs::ControlPanel::new()?;
+        let hwnd = p.window.hwnd;
+        for page in prefs::PAGES {
+            p.panel = prefs::Panel::on(page);
+            let view = prefs::View::new(r, false);
+            assert_eq!(p.update(&view, 0)?, NEVER);
+            assert_eq!(live_targets(), base + 1);
+            let frames = p.frames;
+            assert_eq!(p.update(&view, 5000)?, NEVER);
+            assert_eq!(frames, p.frames);
+        }
+        draws += p.frames;
+        drop(p);
+        r.request_trim(now);
+        assert_eq!(live_targets(), base);
+        assert!(!unsafe { IsWindow(Some(hwnd)) }.as_bool());
+    }
+    let after = r.gpu.as_ref().unwrap().memory()?;
+    println!("Control Panel: 5 open/close cycles, {draws} page draws, 0 extra resting draws, 0 retained panel HWNDs, targets before={base} during={} after={}",base+1,live_targets());
+    println!("Process DXGI before panel={before:?} after close={after:?} bytes (local, non-local)");
+    Ok(())
+}
+fn live(stress: bool) -> Outcome {
+    let mut r = Ribbon::create(
+        Config::default(),
+        status(),
+        Shelf::default(),
+        1,
+        window::dpi(),
+        true,
+    )?;
+    let (tx, _rx) = mpsc::channel();
+    let _drop = register_drop_target(r.window.hwnd, tx.clone())?;
+    let _icons = IconWorker::spawn(r.window.hwnd, tx);
+    if !stress {
+        pump(&mut r, 0, 0, 2650)?;
+        assert_eq!(r.state.mode, Mode::Active);
+        measure(&mut r, 2650, 2650, "Active")?;
+        for (start, name, level, charging, settle) in [
+            (8000, "Charging", 72, true, 1200),
+            (15000, "Full", 100, true, 1400),
+            (22000, "Low", 19, false, 850),
+            (29000, "Critical", 9, false, 850),
+        ] {
+            r.set_status(
+                start,
+                Status {
+                    battery: Some(level),
+                    charging,
+                    ..status()
+                },
+            );
+            pump(&mut r, start, 0, settle)?;
+            measure(&mut r, start + settle, settle, name)?;
+        }
+        r.set_status(34000, status());
+        for (i, (name, style)) in [
+            ("Prism", IdleStyle::Prism),
+            ("Orbit", IdleStyle::Orbit),
+            ("Silk", IdleStyle::Silk),
+            ("KuboSleep", IdleStyle::Prism),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let base = 35000 + i as u64 * 7000;
+            let idle = if name == "KuboSleep" { 180000 } else { 10000 };
+            r.state = State::new(
+                Config {
+                    idle_style: style,
+                    ..Config::default()
+                },
+                1,
+            );
+            r.state.battery(0, r.status.battery, r.status.charging);
+            r.dirty = true;
+            pump(&mut r, base, idle, 800)?;
+            assert!(matches!(r.state.mode, Mode::Idle | Mode::DeepIdle));
+            measure(&mut r, base + 800, idle + 800, name)?;
+        }
+        r.state.fullscreen = true;
+        pump(&mut r, 64000, 64000, 750)?;
+        assert_eq!(r.state.mode, Mode::Hidden);
+        assert_eq!(r.state.next, NEVER);
+        assert!(!unsafe { IsWindowVisible(r.window.hwnd) }.as_bool());
+        measure(&mut r, 64750, 64750, "Hidden")?;
+        r.state.fullscreen = false;
+    }
+    // Stress actual card and album rendering after the quiet samples.
+    let temp = tempfile::tempdir()?;
+    for i in 0..4 {
+        let path = temp.path().join(format!("Landscape {i}.bmp"));
+        let pixels = landscape(48, i % 2 == 0);
+        bitmap(&path, &pixels, 48, 48, 48)?;
+        r.shelf.add(vec![path.clone()]);
+        r.upload(path, 48, 48, pixels)?;
+    }
+    r.shelf.select_all();
+    let cycles = if stress { 120 } else { 50 };
+    for i in 0..cycles {
+        let key = format!("media:thumb:{i}");
+        r.upload(PathBuf::from(&key), 128, 128, landscape(128, i % 2 == 1))?;
+        r.track(
+            71000 + i * 1000,
+            MediaState {
+                title: format!("Tidal Light {i}"),
+                artist: "Juniper Vale".into(),
+                thumbnail_key: Some(key),
+                has_session: true,
+                is_playing: true,
+                timeline: Some((86, 233)),
+            },
+        );
+        let start = 71000 + i * 1000;
+        r.state
+            .open(if i % 2 == 0 { Tab::Shelf } else { Tab::Music });
+        for dt in (0..=450).step_by(50) {
+            r.advance(start + dt, 0)?;
+        }
+        r.state.close();
+        for dt in (500..=950).step_by(50) {
+            r.advance(start + dt, 0)?;
+        }
+        assert_eq!(r.gpu.as_ref().unwrap().image_count(), 5);
+        if [0, 4, 12, 24, 37, 49].contains(&i) || (i + 1) % 10 == 0 {
+            let usage = r.gpu.as_ref().unwrap().memory()?;
+            println!(
+                "cycle {} DXGI local={} non-local={} bytes",
+                i + 1,
+                usage[0],
+                usage[1]
+            );
+        }
+    }
+    let end = 71000 + cycles * 1000;
+    r.track(end, MediaState::default());
+    r.shelf = Shelf::default();
+    r.evict();
+    assert_eq!(r.gpu.as_ref().unwrap().image_count(), 0);
+    println!("cache held four shelf entries and one cover per cycle, then released all images");
+    if stress {
+        pump(&mut r, end, 0, 6000)?;
+        let usage = r.gpu.as_ref().unwrap().memory()?;
+        println!(
+            "after 6 s at rest on same device DXGI local={} non-local={} bytes",
+            usage[0], usage[1]
+        );
+    }
+    let scale = r.scale;
+    for factor in [0.9, 1.15, 1.30, 1.0] {
+        r.rebuild(scale * factor)?;
+        r.advance(end + 6500, 0)?;
+    }
+    if !stress {
+        let t = end + 7000;
+        verify_panel(&mut r, t)?;
+        r.state = State::new(Config::default(), 1);
+        r.state.battery(0, r.status.battery, r.status.charging);
+        r.dirty = true;
+        pump(&mut r, t, 0, 1600)?;
+        measure(&mut r, t + 1600, 1600, "PanelClosed")?;
+        // Let the same 30-second working-set cooldown used after closing the
+        // real window elapse on the message pump, including normal idle bursts.
+        pump(&mut r, t + 6600, 6600, 24900)?;
+        pump(&mut r, t + 31500, 0, 600)?;
+        measure(&mut r, t + 32100, 600, "SettledAfterClose")?;
+        println!(
+            "DXGI after panel cooldown={:?} bytes (local, non-local)",
+            r.gpu.as_ref().unwrap().memory()?
+        );
+    }
+    println!("completed {} frames and 4 DPI/scale rebuilds", r.frames);
+    Ok(())
+}
+fn main() -> Outcome {
+    let _ole = Ole::init()?;
+    if let Some(dir) = env::args_os().nth(1) {
+        if dir == "--gpu" {
+            live(true)
+        } else {
+            captures(&PathBuf::from(dir))
+        }
+    } else {
+        live(false)
+    }
+}
