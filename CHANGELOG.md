@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.0 · Phase 3A
+
+- Added independent Attached and Floating silhouettes and Obsidian and Liquid Glass materials, a floating sliver and pointer-driven reflections.
+- Added a temporary browser-based QR transfer session to Shelf, plus magnetic drag and a 480 ms drop ripple.
+- Added optional Weather and Prayer tabs, page controls and a sixth Control Panel page. Automatic IP-based location and Open-Meteo weather start enabled. The manual picker includes 14 offline cities.
+- Added local Kemenag RI, MWL and ISNA calculations, a celestial arc, reminders and arrival announcements.
+- Kept the dependency set unchanged. Added Windows features for system randomness and offline time-zone conversion.
+
 ## 1.1.0
 
 - Added the Stealth Bezel Sliver and an option to keep the regular notch over maximized windows.

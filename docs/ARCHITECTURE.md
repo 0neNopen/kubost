@@ -1,4 +1,4 @@
-# Kubost 1.1.0 architecture
+# Kubost 1.2.0 architecture
 
 ## Ownership
 
@@ -20,10 +20,15 @@ The main thread holds the single-instance mutex and initializes an OLE STA. It c
 | `src/platform/icons.rs` | Extract Shell images on a separate STA. Normalize premultiplied BGRA and release temporary GDI objects. |
 | `src/platform/drag_drop.rs` | Implement the drop target, data object, format enumeration and drop source. |
 | `src/ui/ribbon.rs` | Coalesce updates, manage image lifetimes and present changed frames. |
-| `src/ui/settings_window.rs` | Own the Control Panel, five page layouts, shared targets, preview deadlines and confirmation state. |
+| `src/ui/settings_window.rs` | Own the Control Panel, six page layouts, shared targets, preview deadlines and confirmation state. |
 | `src/ui/layout.rs` | Share logical positions between hit-testing and drawing. Taffy distributes the four Shelf columns. |
 
+| `src/core/qr.rs` and `src/platform/qr_transfer.rs` | Encode byte data at level M and handle one temporary browser session. |
+| `src/core/weather.rs` and `src/platform/location.rs` | Map forecast fields, resolve cities, cache HTTPS data and resolve UTC offsets with Windows ICU. |
+| `src/core/prayer.rs` and `src/ui/sky.rs` | Compute offline solar events and draw the forecast, arc, navigation and QR. |
+
 Worker channels carry owned values. A posted wake message releases the UI from GetMessage. Workers unsubscribe or stop and join before window destruction. The drop guard revokes registration before the OLE apartment shuts down. The Control Panel owns a separate graphics target and releases it before destroying its HWND.
+
 
 ## Scheduling
 
@@ -31,15 +36,15 @@ State priority is hidden, expanded, maximized sliver, boot, compact media includ
 
 The frame deadline is the earliest pending spring, motif or charge event. Idle uses a separate 250 ms `GetLastInputInfo` check between bursts. Unchanged input can return a deadline without rebuilding a frame. Panel expansion and hidden states suspend compact effects. Playback keeps power events active. No raw input registration, keyboard hook or pointer hook is involved. After a fullscreen slide, the ribbon has no pending timer. Out-of-context accessibility events detect restoration. If notification registration fails the dispatcher falls back to a one-second monitor check.
 
-The seeded scheduler picks a look with a blink, a hopping quarter turn a double blink or a stretch. Gestures last 320–500 ms with 4.5–8.5 seconds at rest. After 180 seconds the state interpolates into sleep and switches to 840 ms breaths separated by 9–13 seconds. `Pose::express` applies warning pitch and partial lid closure, or a smile and lift using the existing surge or completion time. Mood has no timer of its own. Sampling stops on the exact resting frame.
+The seeded scheduler picks a look with a blink, a hopping quarter turn, a double blink or a stretch. Gestures last 320–500 ms with 4.5–8.5 seconds at rest. After 180 seconds the state interpolates into sleep and switches to 840 ms breaths separated by 9–13 seconds. `Pose::express` applies warning pitch and partial lid closure, or a smile and lift using the existing surge or completion time. Mood has no timer of its own. Sampling stops on the exact resting frame.
 
 ## Primary window state
 
-A zoomed captioned app is Maximized even if its DWM frame covers the monitor. Only a foreground primary window can trigger Fullscreen through coverage or the D3D notification state. If necessary, enumerate visible top-level windows and stop at a qualifying maximized window spanning the top center. Filter iconic, cloaked and shell windows. Preserve the previous classification on overlay or Control Panel focus. The shared corner geometry and SetWindowRgn keep the Stealth Bezel Sliver’s native region at 11 DIP. `shrink_on_maximized` defaults to true.
+A zoomed captioned app is Maximized even if its DWM frame covers the monitor. Only a foreground primary window can trigger Fullscreen through coverage or the D3D notification state. If necessary, enumerate visible top-level windows and stop at a qualifying maximized window spanning the top center. Filter iconic, cloaked and shell windows. Preserve the previous classification on overlay or Control Panel focus. The shared corner geometry and SetWindowRgn keep the Stealth Bezel Sliver’s native region within the attached 11 DIP lip or the floating 10 DIP capsule at y = 4. `shrink_on_maximized` defaults to true.
 
 ## Control Panel
 
-General changes `hover_delay_ms` for the next pointer entry. The state machine uses a single dwell deadline. Click and OLE entry bypass it. Appearance renders the same compact scene at a translated origin. It reads the current status, shows exact charge and schedules a short preview only on replay through wake, headphones and sleep. `power_animations = false` cancels charge event deadlines without hiding the reading. Music reuses filtered `MediaState` updates. Shelf reads live membership and invalidates clear confirmation on changes. About opens the config file through the shell.
+General changes `hover_delay_ms` for the next pointer entry. The state machine uses a single dwell deadline. Click and OLE entry bypass it. Appearance renders the same compact scene at a translated origin. It reads the current status, shows exact charge and schedules a short preview only on replay through wake, headphones and sleep. `power_animations = false` cancels charge event deadlines without hiding the reading. Music reuses filtered `MediaState` updates. Shelf reads live membership and invalidates clear confirmation on changes. Sky & Prayer submits explicit city searches, and updates the local method and two optional tabs. About opens the config file through the shell.
 
 Drawing and clicks use the same per-page rectangles. General reset and Shelf clear are separate actions with 3.5-second deadlines. Navigation cancels both. A closed Control Panel owns no presentation target or pending preview timer. The probe tracks application-owned composition targets independently of driver memory.
 
@@ -49,7 +54,21 @@ Mouse-down records the path, hit target, Ctrl state and physical position. Motio
 
 Checkboxes and Ctrl+click toggle membership. Select all and Deselect affect the entire set. Selection changes cancel pending removal. While the non-activating Shelf is open outside a drag, the dispatcher checks Escape every 40 ms and prunes missing paths every two seconds. The first Escape clears any selection. The next dismisses the panel. Keyboard focus remains with the foreground app, which may receive the same key.
 
+## QR transfer lifetime
+
+An explicit QR action takes the ordered selection or every pinned path. Discover the outbound IPv4 address with a UDP route selection to a documentation address. No datagram is sent. Bind one ephemeral port and generate 16 bytes with BCryptGenRandom. The browser page is self-contained. The matrix uses byte mode, versions 2–6, M error correction, Reed–Solomon interleaving and eight mask candidates. These versions use dimensions for the version and duplicate the format field.
+
+The five-minute URL has a fixed-length token compared across all bytes. Serve only the page, opaque download indices and the upload endpoint. Hold opened regular file handles for downloads. Cap headers at 16 KiB. Stream incoming multipart data with a bounded boundary buffer, 100 MiB per file and 64 files per request. Write a private partial file, publish with a collision-safe hard link on the local filesystem, then remove the partial name. A transfer event pins completed uploads and increments the count. The normal 64-entry Shelf limit applies. Stop, navigation, hiding and expiry release the listener. Shutdown interrupts an active socket before joining its thread. No listener or transfer worker is created at application startup.
+
+## Sky data and offline calculations
+
+A separate worker serializes location, search and forecast jobs. Ignore stale generation results. Use `location.json` for IP-derived coordinates and time zone, `weather.json` for the last forecast keyed by city. Atomic writes keep the last valid snapshots available on failures. Automatic lookup tries GeoJS then ipwho.is. Respect six hours between automatic attempts and 30 minutes for weather. Refresh bypasses location age. Geocoding requests at most five results on submission. The curated picker needs no provider. Resolve time zones with system ICU, falling back to forecast offsets and known city offsets. The selected city drives prayer times and the device clock remains in the header.
+
+Compute Julian day at approximate local transit, solar longitude, anomaly, right ascension, declination and the equation of time. Use hour angles for twilight, one-shadow Ashar and sunset at −0.833°. Kemenag uses 20° and 18° depressions and adds two minutes after rounding upward. MWL and ISNA use 18°/17° and 15°/15°. When twilight is unreachable use a fraction of the night proportional to the angle. If the sun does not rise or set, report unavailable. Use the previous or following day across midnight. Minute boundaries update the countdown. The orb springs to its time fraction, then stops. The pre-prayer glow is static and the arrival label expires after 15 seconds.
+
 ## Rendering
+
+The attached profile and floating island interpolate with a spring. Use the same corner radii, offset and drag displacement for the rendered contour and native region. Liquid Glass requests optional native blur at runtime. The translucent Direct2D backing, smoke layer, Fresnel rim and cursor highlight also work without the compositor. Weather effects use 1.08-second compact bursts every 14.2 seconds or 1.6-second Weather bursts every 10.5 seconds. Suppress compact weather while maximized or hidden. A drop adds a 480 ms ripple and the existing Kubo reaction.
 
 A BGRA D3D11 device feeds a premultiplied two-buffer DXGI composition swap chain. DirectComposition attaches the chain to a non-redirected HWND. Direct2D draws in DIPs with per-primitive antialiasing and grayscale DirectWrite text. A native region follows the animated profile with a small antialias margin. The overlay is topmost and non-activating.
 
@@ -71,7 +90,7 @@ The config reader defaults invalid or absent fields and restricts idle delay, ho
 2. WIC limits decoded output to 128 px on its longest side. Check transparent corners and borders, browser identity and a normalized Shell image fingerprint before publishing premultiplied BGRA. If no accepted image is available, render a note. The pixel test is heuristic.
 3. A separate worker owns WinHTTP and disk caches. A generation counter invalidates old jobs immediately. Check it around I/O and again at the UI event boundary. Valid SMTC art overrides fallback. A missing cover with `online_album_art = true` gets a 750 ms settling window. Query iTunes Search then Deezer, with artist and title, and request only a matching image from an allowlisted HTTPS CDN. Revalidate cached and downloaded art through WIC. `show_synced_lyrics` is opt-in. Ask LRCLIB for a track including duration in seconds when known. On 404 or absent timed text, search once. Require normalized artist/title equality and a duration within four seconds when both are available. Prefer the closest duration.
 
-No added crates are needed. Every native HTTPS transaction sets 4 s connect and 5 s receive timeouts and caps the body at 512 KiB. Disable cookies, authentication and redirects. A 429 pauses the host, respecting numeric Retry-After with a minimum 60 seconds and default 120 seconds. Cancellation is cooperative across blocking calls. Both switches off suppresses provider requests.
+No added crates are needed. Every native HTTPS transaction sets 4 s connect and 5 s receive timeouts and caps the body at 512 KiB. Disable cookies, authentication and redirects. A 429 pauses the host, respecting numeric Retry-After with a minimum 60 seconds and default 120 seconds. Cancellation is cooperative across blocking calls. Turning off both music switches suppresses music requests.
 
 Normalize the artist/title pair and hash it to a hexadecimal filename. Under the configuration directory, keep 250 entries in `lyrics` and 200 in `art-cache`. Touch modification time on use and evict least-recent entries on atomic writes. A miss sentinel stores its own timestamp and expires after 24 hours. Transport failures stay retryable.
 

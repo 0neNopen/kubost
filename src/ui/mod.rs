@@ -5,3 +5,4 @@ mod power;
 pub mod renderer;
 pub mod ribbon;
 pub mod settings_window;
+mod sky;

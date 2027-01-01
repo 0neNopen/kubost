@@ -190,6 +190,9 @@ impl Ribbon {
             .unwrap()
             .draw(capture, |c| notch::draw(c, &scene))
     }
+    pub fn top(&self) -> f32 {
+        self.previous.as_ref().map_or(0., |f| f.top)
+    }
     pub fn advance(&mut self, now: u64, idle: u64) -> Result<u64> {
         // Between bursts a poll only needs to observe a wake or a sleep boundary.
         let prior = self.state.mode;

@@ -525,6 +525,7 @@ impl Renderer {
             fonts: &mut self.fonts,
             images: &self.images,
             alpha: 1.,
+            translucent: false,
             px: 1. / self.scale,
         });
         let end = unsafe { ctx.EndDraw(None, None) };
@@ -553,6 +554,7 @@ pub struct Canvas<'a> {
     fonts: &'a mut Fonts,
     images: &'a HashMap<PathBuf, Image>,
     pub alpha: f32,
+    pub translucent: bool,
     pub px: f32,
 }
 impl Canvas<'_> {
@@ -669,6 +671,16 @@ impl Canvas<'_> {
         right: f32,
         stops: &[(f32, Rgb, f32)],
     ) -> Result<()> {
+        self.linear(path, (left, 0.), (right, 0.), stops, false)
+    }
+    pub fn linear(
+        &self,
+        path: &ID2D1PathGeometry,
+        start: (f32, f32),
+        end: (f32, f32),
+        stops: &[(f32, Rgb, f32)],
+        stroke: bool,
+    ) -> Result<()> {
         let stops: Vec<_> = stops
             .iter()
             .map(|&(position, ink, alpha)| D2D1_GRADIENT_STOP {
@@ -685,15 +697,50 @@ impl Canvas<'_> {
             )?;
             let brush = self.ctx.CreateLinearGradientBrush(
                 &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                    startPoint: pt!((left, 0.)),
-                    endPoint: pt!((right, 0.)),
+                    startPoint: pt!(start),
+                    endPoint: pt!(end),
                 },
                 None,
                 &stops,
             )?;
-            self.ctx.FillGeometry(path, &brush, None);
+            if stroke {
+                self.ctx
+                    .DrawGeometry(path, &brush, 1.65, &self.gpu.round_stroke)
+            } else {
+                self.ctx.FillGeometry(path, &brush, None)
+            }
         }
         Ok(())
+    }
+    pub fn liquid(&self, path: &ID2D1PathGeometry, h: f32) -> Result<()> {
+        // Clear refractive smoked-glass veil (~38-42% opacity) over native
+        // Windows 11 acrylic backdrop blur: keeps crisp white legibility while
+        // preserving genuinely translucent depth and specular Fresnel edges.
+        self.linear(
+            path,
+            (0., 0.),
+            (0., h),
+            &[
+                (0., rgb(0xd8e8ff), 0.24),
+                (0.08, rgb(0x101724), 0.36),
+                (0.5, rgb(0x060b14), 0.42),
+                (0.92, rgb(0x0f1724), 0.38),
+                (1., rgb(0x9bb4d4), 0.20),
+            ],
+            false,
+        )?;
+        self.stroke(path, rgb(0xffffff), 0.28, 1.);
+        self.linear(
+            path,
+            (0., 0.),
+            (0., h),
+            &[
+                (0., rgb(0xffffff), 0.48),
+                (0.14, rgb(0xc4e4ff), 0.12),
+                (1., rgb(0xffffff), 0.04),
+            ],
+            true,
+        )
     }
     pub fn glass(&self, path: &ID2D1PathGeometry, h: f32) -> Result<()> {
         unsafe {
@@ -757,6 +804,15 @@ impl Canvas<'_> {
         if text.is_empty() {
             return Ok(());
         }
+        let c = if self.translucent {
+            match c {
+                SECONDARY => 0xd6dbe5,
+                MUTED => 0xc7cfdd,
+                _ => c,
+            }
+        } else {
+            c
+        };
         let key = (size, bold, center);
         if let std::collections::hash_map::Entry::Vacant(e) = self.fonts.entry(key) {
             e.insert(create_text_format(

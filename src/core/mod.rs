@@ -3,4 +3,7 @@ pub mod events;
 pub mod lyrics;
 pub mod motif;
 pub mod power;
+pub mod prayer;
+pub mod qr;
 pub mod state;
+pub mod weather;

@@ -9,7 +9,9 @@ use kubost::{
         drag_drop::{register_drop_target, start_file_drag_out, DropTargetGuard},
         enrichment::Enrichment,
         icons::IconWorker,
+        location::{self, SkyWorker},
         media::MediaWorker,
+        qr_transfer::Transfer,
         system::{self, MonitorWatch, Status, MONITOR_CHANGED},
         tray::{self, TrayIcon},
         window::{self, TRAY_ACTION},
@@ -72,6 +74,10 @@ struct App {
     icons: IconWorker,
     media: MediaWorker,
     enrichment: Enrichment,
+    sky: SkyWorker,
+    sky_at: u64,
+    tx: mpsc::Sender<AppEvent>,
+    transfer: Option<Transfer>,
     native: kubost::core::state::MediaState,
     watch: MonitorWatch,
     tray: Option<TrayIcon>,
@@ -123,6 +129,37 @@ impl App {
                 tracing::error!(%e,"Could not save shelf")
             }
         }
+    }
+    fn stop_transfer(&mut self) {
+        self.transfer = None;
+        self.r.state.share = None;
+        self.r.dirty = true;
+    }
+    fn start_transfer(&mut self) {
+        use kubost::core::state::Share;
+        let shelf = &self.r.shelf;
+        let files = if shelf.selection_count() == 0 {
+            shelf.entries.iter().map(|e| e.path.clone()).collect()
+        } else {
+            shelf.selected_paths()
+        };
+        self.r.state.open(Tab::Shelf);
+        self.r.shelf.armed_until = None;
+        self.r.state.share = Some(
+            match Transfer::begin(files, self.tx.clone(), self.r.window.hwnd) {
+                Ok(session) => {
+                    let share = Share::new(session.url.clone());
+                    self.transfer = Some(session);
+                    share
+                }
+                Err(_) => Share {
+                    matrix: None,
+                    url: "No local address. Join Wi-Fi and try again.".into(),
+                    seconds: 0,
+                    count: 0,
+                },
+            },
+        );
     }
     fn event(&mut self, event: AppEvent, now: u64) -> Result<()> {
         match event {
@@ -180,7 +217,60 @@ impl App {
                 }
                 self.r.track(now, m);
             }
+            AppEvent::Cities(query, cities) => {
+                if let Some(p) = self
+                    .prefs
+                    .as_mut()
+                    .filter(|p| p.panel.picker && p.panel.query == query)
+                {
+                    p.panel.results = Some(cities);
+                    p.panel.searching = false;
+                    p.panel.invalidate()
+                }
+            }
+            AppEvent::Sky {
+                generation,
+                city,
+                weather,
+                offset,
+            } => {
+                if generation == self.sky.generation {
+                    let s = &mut self.r.state;
+                    if city != s.sky.city || !s.config.weather_enabled {
+                        s.sky.weather = None;
+                    }
+                    s.sky.city = city;
+                    s.sky.offset = offset;
+                    if weather.is_some() {
+                        s.sky.weather = weather;
+                    }
+                    s.update_prayer(now, (location::epoch() / 60) as i64);
+                    if let Some(p) = self.prefs.as_mut().filter(|p| p.panel.page == Page::Sky) {
+                        p.panel.invalidate()
+                    }
+                }
+            }
+            AppEvent::Transfer { end, path } => {
+                let active = self.transfer.as_ref().is_some_and(|t| t.end == end);
+                if active {
+                    if let Some(share) = &mut self.r.state.share {
+                        share.count += 1
+                    }
+                }
+                if let Some(path) = path {
+                    self.r.shelf.add(vec![path.clone()]);
+                    if self.r.shelf.entries.iter().any(|e| e.path == path) {
+                        self.icons.request_icons(vec![path]);
+                    }
+                    self.r.shelf.scroll(isize::MAX);
+                    if active {
+                        self.r.state.received(now)
+                    }
+                    self.save_shelf();
+                }
+            }
             AppEvent::DragEnter => {
+                self.stop_transfer();
                 self.r.state.drag(true, now);
                 self.r.hover = None;
                 self.r.dirty = true;
@@ -212,6 +302,10 @@ impl App {
         }
     }
     fn sync_config(&mut self, save: bool) -> Result<()> {
+        self.sky_at = 0;
+        if !self.r.state.config.weather_enabled {
+            self.r.state.sky.weather = None
+        }
         self.enrichment.sync(&self.native, &self.r.state.config);
         if !self.r.state.config.show_synced_lyrics {
             self.r.state.lyrics.lines = Default::default();
@@ -297,6 +391,13 @@ impl App {
                 self.r.request_trim(now);
             }
             window::DISPLAY => p.panel.invalidate(),
+            WM_CHAR if p.panel.picker => {
+                if let Some(ch) = char::from_u32(m.wParam.0 as u32) {
+                    if p.panel.type_char(ch) == Action::Search {
+                        self.sky.search(p.panel.query.clone());
+                    }
+                }
+            }
             WM_LBUTTONUP => {
                 let (x, y) = window::cursor(m.lParam, p.window.scale());
                 let previous = self.r.state.config.persist_shelf;
@@ -322,6 +423,11 @@ impl App {
                     }
                     Action::Folder => window::launch(&self.dir, false),
                     Action::ConfigFile => window::launch(&self.dir.join("config.toml"), false),
+                    Action::Search => self.sky.search(p.panel.query.clone()),
+                    Action::Refresh => {
+                        self.sky.update(&self.r.state.config, true);
+                        self.sky_at = now + location::HALF_HOUR * 1000;
+                    }
                     Action::None => {}
                 }
             }
@@ -339,6 +445,15 @@ impl App {
             Hit::Tab(tab) => {
                 self.r.state.open(tab);
                 self.r.shelf.armed_until = None;
+            }
+            Hit::Page(direction) => {
+                self.r.state.cycle(direction);
+                self.r.shelf.armed_until = None;
+            }
+            Hit::Qr => self.start_transfer(),
+            Hit::Stop => {
+                self.stop_transfer();
+                self.r.state.leave(now);
             }
             Hit::Gear => self.command(TrayCommand::Settings)?,
             Hit::SelectAll => self.r.shelf.toggle_select_all(),
@@ -372,14 +487,21 @@ impl App {
         }
         let pos_px = window::cursor(m.lParam, 1.);
         let (x, y) = (pos_px.0 / self.r.scale, pos_px.1 / self.r.scale);
-        let hit = if let Mode::Expanded(tab) = self.r.state.mode {
-            layout::hit(tab, self.r.shelf.first, self.r.shelf.entries.len(), x, y)
+        let hit = if let Mode::Expanded(_) = self.r.state.mode {
+            layout::hit(
+                &self.r.state,
+                self.r.shelf.first,
+                self.r.shelf.entries.len(),
+                x,
+                y - self.r.top(),
+            )
         } else {
             Some(Hit::Compact)
         };
         match m.message {
             WM_MOUSEMOVE => {
                 self.r.window.track();
+                self.r.state.pointer_x = x - layout::CX;
                 self.r.state.over(now);
                 if self.r.hover != hit {
                     self.r.hover = hit;
@@ -497,9 +619,32 @@ impl App {
                 self.r.hover = None;
                 self.r.dirty = true;
             }
-            WM_MOUSEWHEEL if self.r.state.mode == Mode::Expanded(Tab::Shelf) => {
+            WM_MOUSEWHEEL if matches!(self.r.state.mode, Mode::Expanded(_)) => {
                 let delta = (m.wParam.0 >> 16) as i16;
-                self.r.shelf.scroll(-delta.signum() as isize);
+                let mut pos = POINT::default();
+                let over_cards = unsafe {
+                    GetCursorPos(&mut pos).is_ok()
+                        && windows::Win32::Graphics::Gdi::ScreenToClient(
+                            self.r.window.hwnd,
+                            &mut pos,
+                        )
+                        .as_bool()
+                } && layout::cards().iter().any(|r| {
+                    r.contains(
+                        pos.x as f32 / self.r.scale,
+                        pos.y as f32 / self.r.scale - self.r.top(),
+                    )
+                });
+                if self.r.state.tab == Tab::Shelf
+                    && self.r.state.share.is_none()
+                    && self.r.shelf.entries.len() > 4
+                    && over_cards
+                {
+                    self.r.shelf.scroll(-delta.signum() as isize);
+                } else {
+                    self.r.state.cycle(-i32::from(delta.signum()));
+                    self.r.shelf.armed_until = None;
+                }
                 self.r.hover = None;
                 self.cancel_press();
                 self.r.dirty = true;
@@ -527,6 +672,40 @@ impl App {
             due = due.min(now + 1000);
         }
         let hidden = self.r.state.hidden();
+        if self.r.state.share.is_some()
+            && (hidden || self.r.state.tab != Tab::Shelf || !self.r.state.is_open())
+        {
+            self.stop_transfer();
+        }
+        if let Some(t) = &self.transfer {
+            let ms = t.end.saturating_duration_since(Instant::now()).as_millis() as u64;
+            if ms == 0 {
+                self.stop_transfer();
+                self.r.state.leave(now);
+            } else if let Some(view) = &mut self.r.state.share {
+                view.seconds = ms.div_ceil(1000);
+                due = due.min(now + (ms - 1) % 1000 + 1);
+            }
+        }
+        if self.r.state.dragging {
+            let mut pos = POINT::default();
+            unsafe {
+                if GetCursorPos(&mut pos).is_ok()
+                    && windows::Win32::Graphics::Gdi::ScreenToClient(self.r.window.hwnd, &mut pos)
+                        .as_bool()
+                {
+                    self.r.state.pointer_x = pos.x as f32 / self.r.scale - layout::CX;
+                }
+            }
+            due = due.min(now + 32);
+        }
+        if !hidden || self.prefs.is_some() {
+            if now >= self.sky_at {
+                self.sky.update(&self.r.state.config, false);
+                self.sky_at = now + location::HALF_HOUR * 1000;
+            }
+            due = due.min(self.sky_at);
+        }
         let live_preview = self
             .prefs
             .as_ref()
@@ -540,6 +719,9 @@ impl App {
                     }
                 }
                 self.r.set_status(now, status);
+                self.r
+                    .state
+                    .update_prayer(now, (location::epoch() / 60) as i64);
                 self.clock_at = now + delay;
             }
             due = due.min(self.clock_at);
@@ -551,7 +733,10 @@ impl App {
                 let down = unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) } < 0;
                 if down && !self.escape_down {
                     self.cancel_press();
-                    if shelf_escape(&mut self.r.shelf) {
+                    if self.r.state.share.is_some() {
+                        self.stop_transfer();
+                        self.r.state.leave(now);
+                    } else if shelf_escape(&mut self.r.shelf) {
                         self.r.state.close();
                         self.r.hover = None;
                     }
@@ -611,7 +796,11 @@ fn run() -> Result<()> {
         drop_target: register_drop_target(hwnd, tx.clone())?,
         icons,
         media: MediaWorker::spawn(hwnd, tx.clone()),
-        enrichment: Enrichment::spawn(hwnd, tx, &dir),
+        enrichment: Enrichment::spawn(hwnd, tx.clone(), &dir),
+        sky: SkyWorker::start(dir.clone(), tx.clone(), hwnd),
+        sky_at: 0,
+        transfer: None,
+        tx,
         native: Default::default(),
         watch: MonitorWatch::new(hwnd),
         tray: TrayIcon::create(hwnd).ok(),

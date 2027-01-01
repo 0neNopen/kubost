@@ -258,16 +258,80 @@ fn headset(c: &Canvas, verts: [Corner; 4], p: Pose, tint: Rgb) -> Result<()> {
     Ok(())
 }
 pub fn draw(c: &Canvas, f: &Frame, tone: Tone) -> Result<()> {
+    use crate::core::weather::WeatherMood;
     let phones = f.pose.headphones;
-    kubo(
-        c,
-        (CX, f.h.min(32.) * 0.46 + 1.65 * phones),
-        9.6 - 1.45 * phones,
-        f.pose,
-        f.sleep,
-        tone,
-        f.tint,
-    )
+    let mood = f.sky.weather.map(|w| w.mood);
+    let amount = (f.atmosphere * std::f32::consts::PI).sin().max(0.);
+    let rain = if mood == Some(WeatherMood::Rain) {
+        amount
+    } else {
+        0.
+    };
+    let center = (
+        CX - 2. * rain,
+        f.h.min(32.) * 0.46 + 1.65 * phones + rain * 2.9,
+    );
+    let r = 9.6 - 1.45 * phones - rain * 1.65;
+    kubo(c, center, r, f.pose, f.sleep, tone, f.tint)?;
+    if amount > 0. && mood == Some(WeatherMood::ClearDay) {
+        let corners = project(center, r, f.pose, f.sleep);
+        for i in 0..4 {
+            let wall = Wall(corners[i], corners[(i + 1) % 4]);
+            let a = amount * wall.visibility();
+            if a > 0. {
+                let points = [
+                    (0.06, 0.16),
+                    (0.94, 0.16),
+                    (0.89, 0.59),
+                    (0.71, 0.76),
+                    (0.27, 0.76),
+                    (0.1, 0.60),
+                ]
+                .map(|(u, v)| wall.uv(u, v));
+                c.polygon(&points, rgb(0x070b13), a)?;
+                c.line(points[0], points[1], 1., rgb(0xffdf9b), a);
+                c.line(
+                    wall.uv(0.42, 0.24),
+                    wall.uv(0.28, 0.5),
+                    0.9,
+                    rgb(0xb1ddff),
+                    a,
+                );
+            }
+        }
+    }
+    if rain > 0. {
+        let x = CX + 2.;
+        let y = 7. + (1. - rain) * 3.;
+        let canopy = c.path((x - 15., y), true, |p| {
+            super::renderer::curve(p, (x - 11., y - 8.5), (x + 10., y - 9.), (x + 15., y + 0.8));
+            for (a, b) in [(15., 5.), (5., -5.), (-5., -15.)] {
+                super::renderer::curve(
+                    p,
+                    (x + a - 3., y - 2.),
+                    (x + b + 3., y - 2.),
+                    (x + b, y + 0.5),
+                )
+            }
+        })?;
+        c.horizontal_fill(
+            &canopy,
+            x - 15.,
+            x + 15.,
+            &[
+                (0., rgb(0x6185bc), rain),
+                (0.38, rgb(0xb4e3ff), rain),
+                (0.75, rgb(0x4a8ee3), rain),
+                (1., rgb(0x28599c), rain),
+            ],
+        )?;
+        c.line((x + 7., y), (x + 7., 23.), 1., rgb(0xa5d4ff), rain);
+        let hook = c.path((x + 7., 23.), false, |p| {
+            super::renderer::curve(p, (x + 7., 26.), (x + 11., 26.), (x + 11., 23.))
+        })?;
+        c.stroke(&hook, rgb(0xb7dcff), rain, 1.);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

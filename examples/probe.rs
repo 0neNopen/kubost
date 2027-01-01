@@ -1,11 +1,15 @@
 //! Isolated verification. No tray, startup key, SMTC sessions, profile store,
 //! foreground observation, desktop capture, or interaction with other apps.
 use kubost::{
-    config::Config,
+    config::{Config, LocationMode, NotchShape, SurfaceMaterial},
     core::lyrics::Lyrics,
     core::{
         events::AppEvent,
         state::{MediaState, Mode, State, Tab, NEVER},
+    },
+    core::{
+        state::Share,
+        weather::{City, Weather, WeatherMood},
     },
     platform::{
         drag_drop::register_drop_target,
@@ -97,10 +101,18 @@ fn bitmap(path: &Path, bytes: &[u8], width: usize, w: usize, h: usize) -> io::Re
         f.write_all(&d.to_le_bytes())?;
     }
     let mut out = Vec::with_capacity(w * h * 4);
+    let name = path.file_stem().unwrap().to_string_lossy();
+    let matte = if name.ends_with("-white") {
+        [255, 255, 255]
+    } else if name.ends_with("-dark") && !name.starts_with("tray") {
+        [29, 22, 20]
+    } else {
+        [218, 207, 196]
+    };
     for row in (0..h).rev() {
         let start = (row * width + (width - w) / 2) * 4;
         for px in bytes[start..start + w * 4].as_chunks::<4>().0 {
-            for (channel, bg) in [218, 207, 196].iter().enumerate() {
+            for (channel, bg) in matte.iter().enumerate() {
                 out.push((px[channel] as u32 + bg * (255 - px[3] as u32) / 255).min(255) as u8)
             }
             out.push(255);
@@ -112,15 +124,15 @@ fn snap(dir: &Path, name: &str, r: &mut Ribbon, ms: u64, idle: u64) -> Outcome {
     let frame = r.state.step(ms, idle);
     let data = r.snapshot(&frame, ms, true)?;
     let (w, h) = if frame.band > 0. && frame.panel > 0. {
-        (880, 452)
+        (976, 476)
     } else if frame.strip > 0. {
         (776, 96)
     } else if frame.panel > 0. {
-        (880, 384)
+        (976, 436)
     } else {
         (520, 96)
     };
-    bitmap(&dir.join(format!("{name}.bmp")), &data, 880, w, h)?;
+    bitmap(&dir.join(format!("{name}.bmp")), &data, 976, w, h)?;
     // Re-render the identical frame at high DPI, preserving true contour and
     // face coverage. Never scale up raster captures or sample desktop pixels.
     if name.starts_with("kubo-")
@@ -407,6 +419,7 @@ fn captures(dir: &Path) -> Outcome {
 
         snap(dir, name, &mut r, now, 0)?;
     }
+    phase_three(dir, &mut r)?;
     let win = Window::settings()?;
     let mut renderer = Renderer::new(win.hwnd, prefs::W, prefs::H, 2., false)?;
     let panel_status = Status {
@@ -419,10 +432,12 @@ fn captures(dir: &Path) -> Outcome {
         "37-appearance",
         "38-music",
         "39-shelf",
+        "sky-auto",
         "40-about",
     ]) {
         let panel = prefs::Panel::on(page);
         let view = prefs::View {
+            city: r.state.sky.city.as_ref(),
             cfg: &cfg,
             status: &panel_status,
             media: &session,
@@ -440,6 +455,7 @@ fn captures(dir: &Path) -> Outcome {
     ] {
         panel.replay(0);
         let view = prefs::View {
+            city: r.state.sky.city.as_ref(),
             cfg: &cfg,
             status: &panel_status,
             media: &session,
@@ -447,6 +463,30 @@ fn captures(dir: &Path) -> Outcome {
             startup: false,
         };
         let data = renderer.draw(true, |c| panel.draw(c, &view, 675))?;
+        bitmap(&dir.join(format!("{name}.bmp")), &data, 1280, 1280, 920)?;
+    }
+    for (name, page) in [
+        ("sky-manual", prefs::Page::Sky),
+        ("city-list", prefs::Page::Sky),
+        ("appearance-glass", prefs::Page::Appearance),
+    ] {
+        let cfg = Config {
+            location_mode: LocationMode::Manual,
+            material: SurfaceMaterial::LiquidGlass,
+            notch_shape: NotchShape::Floating,
+            ..Config::default()
+        };
+        let mut panel = prefs::Panel::on(page);
+        panel.picker = name == "city-list";
+        let view = prefs::View {
+            cfg: &cfg,
+            city: r.state.sky.city.as_ref(),
+            status: &panel_status,
+            media: &session,
+            count: 4,
+            startup: false,
+        };
+        let data = renderer.draw(true, |c| panel.draw(c, &view, 0))?;
         bitmap(&dir.join(format!("{name}.bmp")), &data, 1280, 1280, 920)?;
     }
     // Composite the actual bottom-up alpha tray DIBs on synthetic taskbars.
@@ -468,6 +508,128 @@ fn captures(dir: &Path) -> Outcome {
             };
             bitmap(&dir.join(format!("{base}.bmp")), &pixels, size, size, size)?;
         }
+    }
+    Ok(())
+}
+fn sample_sky(mood: WeatherMood) -> Weather {
+    Weather {
+        mood,
+        temp: if mood == WeatherMood::ClearDay {
+            32
+        } else {
+            26
+        },
+        feels: 29,
+        high: 33,
+        low: 23,
+        offset: 420,
+        code: if mood == WeatherMood::Rain { 63 } else { 0 },
+    }
+}
+fn phase_three(dir: &Path, r: &mut Ribbon) -> Outcome {
+    use WeatherMood::*;
+    r.set_status(200000, status());
+    for (shape, a) in [
+        (NotchShape::Attached, "attached"),
+        (NotchShape::Floating, "floating"),
+    ] {
+        for (material, b) in [
+            (SurfaceMaterial::Obsidian, "obsidian"),
+            (SurfaceMaterial::LiquidGlass, "glass"),
+        ] {
+            r.state = State::new(
+                Config {
+                    notch_shape: shape,
+                    material,
+                    ..Config::default()
+                },
+                1,
+            );
+            r.state.battery(0, Some(76), false);
+            r.state.step(2000, 0);
+            for matte in ["dark", "white"] {
+                snap(dir, &format!("{a}-{b}-{matte}"), r, 2500, 0)?;
+            }
+        }
+    }
+    r.state.window_state = PrimaryWindowState::Maximized;
+    r.state.step(3000, 0);
+    snap(dir, "floating-sliver", r, 3500, 0)?;
+    r.state.window_state = PrimaryWindowState::Normal;
+    r.state.pointer_x = 42.;
+    r.state.step(4100, 0);
+    r.state.over(4700);
+    snap(dir, "hover-glint", r, 4750, 0)?;
+    r.state.open(Tab::Shelf);
+    r.state.step(5000, 0);
+    r.state.pointer_x = 156.;
+    r.state.drag(true, 5600);
+    snap(dir, "magnet", r, 5900, 0)?;
+    r.state.dropped(6000);
+    snap(dir, "ripple", r, 6180, 0)?;
+    r.state.open(Tab::Shelf);
+    r.state.share = Some(Share::new(
+        "http://192.0.2.27:41826/t/0123456789abcdef0123456789abcdef".into(),
+    ));
+    snap(dir, "qr-transfer", r, 7000, 0)?;
+    r.state.share.as_mut().unwrap().count = 1;
+    r.state.share.as_mut().unwrap().seconds = 281;
+    r.state.received(7200);
+    snap(dir, "qr-received", r, 7400, 0)?;
+    r.state.share = None;
+    r.state.sky.city = Some(City::curated(0));
+    r.state.open(Tab::Weather);
+    for (name, mood) in [
+        ("day", ClearDay),
+        ("clouds", Cloudy),
+        ("fog", Fog),
+        ("rain", Rain),
+        ("storm", Storm),
+        ("night", ClearNight),
+    ] {
+        r.state.sky.weather = Some(sample_sky(mood));
+        snap(dir, &format!("weather-{name}"), r, 11200, 0)?;
+    }
+    r.state.close();
+    r.state.step(13000, 15000);
+    for (name, mood) in [("sunglasses", ClearDay), ("umbrella", Rain)] {
+        r.state.sky.weather = Some(sample_sky(mood));
+        snap(dir, &format!("kubo-{name}"), r, 14740, 16740)?;
+    }
+    r.state.open(Tab::Prayer);
+    r.state.sky.weather = None;
+    for (i, (name, minute)) in [
+        ("dawn", 302),
+        ("noon", 711),
+        ("dusk", 1065),
+        ("night", 1247),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if i == 2 {
+            r.state.config.material = SurfaceMaterial::Obsidian;
+            r.state.config.notch_shape = NotchShape::Attached;
+        }
+        let now = 17000 + i as u64 * 1000;
+        r.status.clock = kubost::core::prayer::hhmm(minute);
+        r.state
+            .update_prayer(now, 20000 * 1440 + minute as i64 - 420);
+        r.state.step(now, 0);
+        snap(dir, &format!("prayer-{name}"), r, now + 750, 0)?;
+    }
+    r.state.close();
+    let t = r.state.sky.prayer.as_ref().unwrap().today[3];
+    for (i, (name, minute)) in [("pre-adhan", t - 8), ("prayer-arrival", t)]
+        .into_iter()
+        .enumerate()
+    {
+        let now = 22000 + i as u64 * 1000;
+        r.status.clock = kubost::core::prayer::hhmm(minute);
+        r.state
+            .update_prayer(now, 20000 * 1440 + minute as i64 - 420);
+        r.state.step(now, 0);
+        snap(dir, name, r, now + 600, 0)?;
     }
     Ok(())
 }
@@ -576,6 +738,10 @@ fn live(stress: bool) -> Outcome {
     let (tx, _rx) = mpsc::channel();
     let _drop = register_drop_target(r.window.hwnd, tx.clone())?;
     let _icons = IconWorker::spawn(r.window.hwnd, tx);
+    if stress {
+        r.state.config.material = SurfaceMaterial::LiquidGlass;
+        r.state.config.notch_shape = NotchShape::Floating;
+    }
     if !stress {
         pump(&mut r, 0, 0, 2650)?;
         assert_eq!(r.state.mode, Mode::Active);
@@ -612,11 +778,15 @@ fn live(stress: bool) -> Outcome {
         pump(&mut r, 49000, 0, 800)?;
         assert_eq!(r.state.mode, Mode::Sliver);
         measure(&mut r, 49800, 800, "Sliver")?;
+        r.state.config.notch_shape = NotchShape::Floating;
+        r.state.config.material = SurfaceMaterial::LiquidGlass;
+        pump(&mut r, 55000, 0, 600)?;
+        measure(&mut r, 55600, 600, "FloatingSliver")?;
         r.state.window_state = PrimaryWindowState::Normal;
         let cover = "media:thumb:fixture";
         r.upload(cover.into(), 128, 128, landscape(128, false))?;
         r.track(
-            56000,
+            62000,
             MediaState {
                 thumbnail_key: Some(cover.into()),
                 has_session: true,
@@ -631,19 +801,19 @@ fn live(stress: bool) -> Outcome {
             Lyrics::parse("[00:00.00]Still water\n[00:01.26]Harbor lights\n[00:20.00]Blue hour");
         // Exercise another line after the session settles. Include refaulted
         // rendering pages in the quiet measurement.
-        pump(&mut r, 56000, 0, 1850)?;
-        assert_eq!(r.state.next, 76000);
-        measure(&mut r, 57850, 1850, "StaticLyrics")?;
+        pump(&mut r, 62000, 0, 1850)?;
+        assert_eq!(r.state.next, 82000);
+        measure(&mut r, 63850, 1850, "StaticLyrics")?;
         r.state.open(Tab::Music);
-        pump(&mut r, 63000, 0, 750)?;
+        pump(&mut r, 69000, 0, 750)?;
         assert_eq!(r.state.mode, Mode::Expanded(Tab::Music));
-        measure(&mut r, 63750, 750, "ExpandedLyrics")?;
+        measure(&mut r, 69750, 750, "ExpandedLyrics")?;
         r.state.window_state = PrimaryWindowState::Fullscreen;
-        pump(&mut r, 69000, 69000, 750)?;
+        pump(&mut r, 75000, 75000, 750)?;
         assert_eq!(r.state.mode, Mode::Hidden);
         assert_eq!(r.state.next, NEVER);
         assert!(!unsafe { IsWindowVisible(r.window.hwnd) }.as_bool());
-        measure(&mut r, 69750, 69750, "Hidden")?;
+        measure(&mut r, 75750, 75750, "Hidden")?;
         r.state.window_state = PrimaryWindowState::Normal;
         r.state.config.show_synced_lyrics = false;
     }
@@ -662,7 +832,7 @@ fn live(stress: bool) -> Outcome {
         let key = format!("media:thumb:{i}");
         r.upload(PathBuf::from(&key), 128, 128, landscape(128, i % 2 == 1))?;
         r.track(
-            76000 + i * 1000,
+            82000 + i * 1000,
             MediaState {
                 title: format!("Tidal Light {i}"),
                 artist: "Juniper Vale".into(),
@@ -672,12 +842,34 @@ fn live(stress: bool) -> Outcome {
                 timeline: Some((86000, 233000)),
             },
         );
-        let start = 76000 + i * 1000;
-        r.state
-            .open(if i % 2 == 0 { Tab::Shelf } else { Tab::Music });
+        let start = 82000 + i * 1000;
+        r.state.open(if stress {
+            [Tab::Shelf, Tab::Music, Tab::Weather, Tab::Prayer][(i % 4) as usize]
+        } else if i % 2 == 0 {
+            Tab::Shelf
+        } else {
+            Tab::Music
+        });
+        if stress {
+            r.state.sky.city = Some(City::curated(0));
+            r.state.sky.weather = Some(sample_sky(
+                [
+                    WeatherMood::ClearDay,
+                    WeatherMood::Rain,
+                    WeatherMood::ClearNight,
+                ][(i % 3) as usize],
+            ));
+            r.state.update_prayer(start, 20000 * 1440 + 240 + i as i64);
+            if i % 8 == 0 {
+                r.state.share = Some(Share::new(
+                    "http://192.0.2.1:41001/t/0123456789abcdef0123456789abcdef".into(),
+                ));
+            }
+        }
         for dt in (0..=450).step_by(50) {
             r.advance(start + dt, 0)?;
         }
+        r.state.share = None;
         r.state.close();
         for dt in (500..=950).step_by(50) {
             r.advance(start + dt, 0)?;
@@ -693,7 +885,7 @@ fn live(stress: bool) -> Outcome {
             );
         }
     }
-    let end = 76000 + cycles * 1000;
+    let end = 82000 + cycles * 1000;
     r.track(end, MediaState::default());
     r.shelf = Shelf::default();
     r.evict();

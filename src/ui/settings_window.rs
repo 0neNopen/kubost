@@ -1,7 +1,11 @@
 //! Shared Control Panel model, hit regions, and native window lifetime.
 use super::{kinetic, layout::*, notch, renderer::*, ribbon::Ribbon};
 use crate::{
-    config::{Config, DELAYS, HOVER_DELAYS, SCALES},
+    config::{
+        Config, LocationMode, NotchShape, PrayerMethod, SurfaceMaterial, DELAYS, HOVER_DELAYS,
+        REMINDERS, SCALES,
+    },
+    core::weather::{City, CITIES},
     core::{
         motif,
         state::{MediaState, State, Tab, NEVER},
@@ -28,10 +32,11 @@ pub enum Page {
     Appearance,
     Music,
     Shelf,
+    Sky,
     About,
 }
 use Page::*;
-pub const PAGES: [Page; 5] = [General, Appearance, Music, Shelf, About];
+pub const PAGES: [Page; 6] = [General, Appearance, Music, Shelf, Sky, About];
 impl Page {
     fn heading(self) -> (&'static str, &'static str) {
         match self {
@@ -45,6 +50,10 @@ impl Page {
             ),
             Music => ("Music", "Control how the current Windows session looks."),
             Shelf => ("Shelf", "Manage pinned files and local storage."),
+            Sky => (
+                "Sky & Prayer",
+                "Choose a city for local weather and prayer times.",
+            ),
             About => ("About", "Version, technology and local configuration."),
         }
     }
@@ -52,6 +61,19 @@ impl Page {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Control {
     Nav(Page),
+    Shape(NotchShape),
+    Surface(SurfaceMaterial),
+    Location(LocationMode),
+    Weather,
+    Effects,
+    Prayer,
+    Method(PrayerMethod),
+    Reminder(u32),
+    Refresh,
+    Pick,
+    Search,
+    Choose(usize),
+    Back,
     Startup,
     Scale(u32),
     Fullscreen,
@@ -71,6 +93,8 @@ enum Control {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
+    Search,
+    Refresh,
     None,
     Startup,
     Change,
@@ -104,9 +128,21 @@ fn targets(page: Page) -> Vec<(Control, Rect)> {
         Appearance => {
             out.push((Preview, PREVIEW));
             for (i, n) in DELAYS.into_iter().enumerate() {
-                out.push((Delay(n), group(382., 264., 54., i)))
+                out.push((Delay(n), group(382., 286., 54., i)))
             }
-            out.push((Power, toggle(338.)));
+            out.push((Power, toggle(351.)));
+            for (i, shape) in [NotchShape::Attached, NotchShape::Floating]
+                .into_iter()
+                .enumerate()
+            {
+                out.push((Shape(shape), group(382., 196., 108., i)))
+            }
+            for (i, m) in [SurfaceMaterial::Obsidian, SurfaceMaterial::LiquidGlass]
+                .into_iter()
+                .enumerate()
+            {
+                out.push((Surface(m), group(382., 241., 108., i)))
+            }
         }
         Music => out.extend([
             (Color, toggle(114.)),
@@ -118,6 +154,30 @@ fn targets(page: Page) -> Vec<(Control, Rect)> {
             out.push((Clear, rect(476., 203., 122., 34.)));
             out.push((Folder, rect(438., 338., 160., 34.)));
         }
+        Sky => {
+            for (i, m) in [LocationMode::Auto, LocationMode::Manual]
+                .into_iter()
+                .enumerate()
+            {
+                out.push((Location(m), group(382., 91., 108., i)))
+            }
+            out.extend([
+                (Pick, rect(PAD, 130., 270., 32.)),
+                (Refresh, rect(504., 130., 94., 32.)),
+                (Weather, toggle(203.)),
+                (Effects, toggle(243.)),
+                (Prayer, toggle(297.)),
+            ]);
+            for (i, m) in [PrayerMethod::Kemenag, PrayerMethod::Mwl, PrayerMethod::Isna]
+                .into_iter()
+                .enumerate()
+            {
+                out.push((Method(m), group(352., 322., 82., i)))
+            }
+            for (i, n) in REMINDERS.into_iter().enumerate() {
+                out.push((Reminder(n), group(382., 363., 54., i)))
+            }
+        }
         About => out.push((ConfigFile, rect(453., 361., 145., 34.))),
     }
     out
@@ -127,12 +187,14 @@ pub struct View<'a> {
     pub cfg: &'a Config,
     pub status: &'a Status,
     pub media: &'a MediaState,
+    pub city: Option<&'a City>,
     pub count: usize,
     pub startup: bool,
 }
 impl<'a> View<'a> {
     pub fn new(r: &'a Ribbon, startup: bool) -> Self {
         Self {
+            city: r.state.sky.city.as_ref(),
             cfg: &r.state.config,
             status: &r.status,
             media: &r.media,
@@ -144,6 +206,10 @@ impl<'a> View<'a> {
 #[derive(Default)]
 pub struct Panel {
     pub page: Page,
+    pub picker: bool,
+    pub query: String,
+    pub results: Option<Vec<City>>,
+    pub searching: bool,
     confirm: Option<(Control, u64)>,
     moment: usize,
     preview_start: Option<u64>,
@@ -165,12 +231,56 @@ impl Panel {
             self.invalidate()
         }
     }
+    fn controls(&self) -> Vec<(Control, Rect)> {
+        if !self.picker {
+            return targets(self.page);
+        }
+        let mut boxes = targets(self.page);
+        boxes.retain(|(h, _)| matches!(h, Control::Nav(_)));
+        boxes.extend([
+            (Control::Search, rect(505., 94., 93., 34.)),
+            (Control::Back, rect(504., 398., 94., 32.)),
+        ]);
+        let n = self.results.as_ref().map_or(CITIES.len(), Vec::len);
+        for i in 0..n {
+            let r = if self.results.is_some() {
+                rect(PAD, 153. + i as f32 * 43., 382., 37.)
+            } else {
+                rect(
+                    PAD + (i % 2) as f32 * 194.,
+                    151. + (i / 2) as f32 * 34.,
+                    188.,
+                    30.,
+                )
+            };
+            boxes.push((Control::Choose(i), r))
+        }
+        boxes
+    }
+    pub fn type_char(&mut self, ch: char) -> Action {
+        if !self.picker {
+            return Action::None;
+        }
+        self.invalidate();
+        match ch {
+            '\r' if !self.query.trim().is_empty() => {
+                self.searching = true;
+                return Action::Search;
+            }
+            '\u{1b}' => self.picker = false,
+            '\u{8}' => {
+                self.query.pop();
+            }
+            c if !c.is_control() && self.query.chars().count() < 60 => self.query.push(c),
+            _ => return Action::None,
+        }
+        self.results = None;
+        self.searching = false;
+        Action::None
+    }
     pub fn click(&mut self, cfg: &mut Config, count: usize, now: u64, x: f32, y: f32) -> Action {
         use Control::*;
-        let Some((hit, _)) = targets(self.page)
-            .into_iter()
-            .find(|(_, r)| r.contains(x, y))
-        else {
+        let Some((hit, _)) = self.controls().into_iter().find(|(_, r)| r.contains(x, y)) else {
             return Action::None;
         };
         self.invalidate();
@@ -180,9 +290,40 @@ impl Panel {
             .is_some_and(|(armed, end)| hit == armed && now < end);
         match hit {
             Nav(page) => {
+                self.picker = false;
                 self.page = page;
                 self.preview_start = None;
                 return Action::None;
+            }
+            Shape(n) => cfg.notch_shape = n,
+            Surface(m) => cfg.material = m,
+            Location(m) => cfg.location_mode = m,
+            Weather => cfg.weather_enabled ^= true,
+            Effects => cfg.weather_effects ^= true,
+            Prayer => cfg.prayer_enabled ^= true,
+            Method(m) => cfg.prayer_method = m,
+            Reminder(n) => cfg.prayer_reminder_mins = n,
+            Pick => {
+                self.picker = true;
+                self.query.clear();
+                self.results = None;
+                self.searching = false;
+                return Action::None;
+            }
+            Refresh => return Action::Refresh,
+            Back => {
+                self.picker = false;
+                return Action::None;
+            }
+            Search => return self.type_char('\r'),
+            Choose(i) => {
+                let city = self
+                    .results
+                    .as_ref()
+                    .map_or_else(|| City::curated(i), |v| v[i].clone());
+                city.select(cfg);
+                cfg.location_mode = LocationMode::Manual;
+                self.picker = false;
             }
             Startup => return Action::Startup,
             Scale(n) => cfg.scale_percent = n,
@@ -326,6 +467,13 @@ fn symbol(c: &Canvas, page: Page, center: (f32, f32), color: u32) -> Result<()> 
             })?;
             c.stroke(&path, ink, 1., 1.45);
         }
+        Sky => {
+            c.outline(rect(x - 4., y - 4., 8., 8.), 4., ink, 1., 1.35);
+            for i in 0..8 {
+                let (s, d) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+                line(s * 6., d * 6., s * 8., d * 8.)
+            }
+        }
         About => {
             c.outline(rect(x - 7., y - 7., 14., 14.), 7., ink, 1., 1.45);
             dot(0., -3., 0.95);
@@ -462,26 +610,16 @@ impl Panel {
                     true,
                     0xc4c6d0,
                 )?;
-                let description = match self.moment {
-                    2 => "Listening with headphones",
-                    3 => "Cozy sleep",
-                    _ => "Wake and curiosity",
-                };
-                c.text("Kubo", rect(PAD, 191., 87., 36.), 16, true, false, WHITE)?;
-                c.text(
-                    description,
-                    rect(395., 191., 206., 36.),
-                    13,
-                    false,
-                    true,
-                    SECONDARY,
-                )?;
-                card(c, 247., 120.);
-                divider(c, 309.);
-                label(c, "Idle delay", 280.)?;
-                label(c, "Power edge animations", 338.)?;
-                card(c, 379., 52.);
-                label(c, "Battery status", 405.)?;
+                card(c, 189., 185.);
+                for y in [234., 279., 324.] {
+                    divider(c, y)
+                }
+                label(c, "Notch shape", 212.)?;
+                label(c, "Surface material", 257.)?;
+                label(c, "Idle delay", 302.)?;
+                label(c, "Power edge animations", 351.)?;
+                card(c, 385., 48.);
+                label(c, "Battery status", 409.)?;
                 let (text, color) = match view.status.battery {
                     Some(n) => (
                         format!(
@@ -496,7 +634,7 @@ impl Panel {
                     ),
                     None => ("Unavailable".to_owned(), SECONDARY),
                 };
-                c.text(&text, rect(438., 392., 160., 26.), 13, true, true, color)?;
+                c.text(&text, rect(438., 396., 160., 26.), 13, true, true, color)?;
             }
             Music => {
                 card(c, 88., 156.);
@@ -611,6 +749,56 @@ impl Panel {
                     SECONDARY,
                 )?;
             }
+            Sky if self.picker => {
+                card(c, 82., 306.);
+                c.fill(rect(PAD, 94., 277., 34.), 9., rgb(WHITE), 0.07);
+                let prompt = if self.query.is_empty() {
+                    "Type a city name…".into()
+                } else {
+                    format!("{}│", self.query)
+                };
+                c.text(
+                    &prompt,
+                    rect(PAD + 10., 94., 256., 34.),
+                    13,
+                    false,
+                    false,
+                    WHITE,
+                )?;
+                let msg = if self.searching {
+                    "Searching…"
+                } else if self.results.as_ref().is_some_and(Vec::is_empty) {
+                    "No matches. Try another name."
+                } else {
+                    "Search sends the city to Open-Meteo."
+                };
+                c.text(msg, rect(PAD, 398., 282., 32.), 12, false, false, SECONDARY)?;
+            }
+            Sky => {
+                card(c, 83., 88.);
+                label(c, "Location", 107.)?;
+                card(c, 179., 86.);
+                divider(c, 223.);
+                label(c, "Weather", 203.)?;
+                label(c, "Weather effects", 243.)?;
+                card(c, 273., 131.);
+                divider(c, 317.);
+                label(c, "Prayer times", 297.)?;
+                label(c, "Method", 338.)?;
+                label(c, "Reminder", 379.)?;
+                c.text(
+                    if cfg.location_mode == LocationMode::Auto {
+                        "Automatic uses your IP. Weather shares coordinates."
+                    } else {
+                        "Manual location stays offline with weather off."
+                    },
+                    rect(X + 3., 411., 415., 25.),
+                    12,
+                    false,
+                    false,
+                    SECONDARY,
+                )?;
+            }
             About => {
                 card(c, 88., 240.);
                 emblem(c, 407., 150., 21.)?;
@@ -642,7 +830,7 @@ impl Panel {
                 label(c, "Configuration file", 378.)?;
             }
         }
-        for (hit, r) in targets(self.page) {
+        for (hit, r) in self.controls() {
             use Control::*;
             match hit {
                 Nav(page) => {
@@ -662,8 +850,12 @@ impl Panel {
                         color,
                     )?;
                 }
-                Startup | Fullscreen | Power | Color | Persist | Shrink | Lyrics | Online => {
+                Weather | Effects | Prayer | Startup | Fullscreen | Power | Color | Persist
+                | Shrink | Lyrics | Online => {
                     let on = match hit {
+                        Weather => cfg.weather_enabled,
+                        Effects => cfg.weather_effects,
+                        Prayer => cfg.prayer_enabled,
                         Startup => view.startup,
                         Fullscreen => cfg.hide_in_fullscreen,
                         Shrink => cfg.shrink_on_maximized,
@@ -685,6 +877,40 @@ impl Panel {
                     );
                 }
                 Preview => {}
+                Pick | Refresh | Search | Choose(_) | Back => {
+                    let label = match hit {
+                        Pick => {
+                            let name = if cfg.location_mode == LocationMode::Manual {
+                                &cfg.manual_city
+                            } else {
+                                view.city.map_or("Choose a city", |v| v.name.as_str())
+                            };
+                            format!("{name}    ›")
+                        }
+                        Refresh => "Refresh".into(),
+                        Search => "Search".into(),
+                        Back => "Back".into(),
+                        Choose(i) => self.results.as_ref().map_or_else(
+                            || CITIES[i].0.into(),
+                            |v| {
+                                format!(
+                                    "{}   ·   {}   ({:.2}, {:.2})",
+                                    v[i].name, v[i].timezone, v[i].lat, v[i].lon
+                                )
+                            },
+                        ),
+                        _ => unreachable!(),
+                    };
+                    c.fill(r, 9., rgb(WHITE), 0.067);
+                    c.text(
+                        &label,
+                        r.inset(3.),
+                        13,
+                        true,
+                        true,
+                        if hit == Pick { 0x86ccff } else { WHITE },
+                    )?;
+                }
                 Reset | Clear | Folder | ConfigFile => {
                     let armed = self
                         .confirm
@@ -711,6 +937,50 @@ impl Panel {
                 }
                 _ => {
                     let (text, active, first) = match hit {
+                        Shape(n) => (
+                            format!("{n:?}"),
+                            cfg.notch_shape == n,
+                            n == NotchShape::Attached,
+                        ),
+                        Surface(m) => (
+                            (if m == SurfaceMaterial::LiquidGlass {
+                                "Liquid Glass"
+                            } else {
+                                "Obsidian"
+                            })
+                            .into(),
+                            cfg.material == m,
+                            m == SurfaceMaterial::Obsidian,
+                        ),
+                        Location(m) => (
+                            (if m == LocationMode::Manual {
+                                "Manual"
+                            } else {
+                                "Automatic"
+                            })
+                            .into(),
+                            cfg.location_mode == m,
+                            m == LocationMode::Auto,
+                        ),
+                        Method(m) => (
+                            match m {
+                                PrayerMethod::Kemenag => "Kemenag RI",
+                                PrayerMethod::Mwl => "MWL",
+                                PrayerMethod::Isna => "ISNA",
+                            }
+                            .into(),
+                            cfg.prayer_method == m,
+                            m == PrayerMethod::Kemenag,
+                        ),
+                        Reminder(n) => (
+                            if n == 0 {
+                                "Off".into()
+                            } else {
+                                format!("{n} min")
+                            },
+                            cfg.prayer_reminder_mins == n,
+                            n == 0,
+                        ),
                         Scale(n) => (format!("{n}%"), cfg.scale_percent == n, n == SCALES[0]),
                         Hover(n) => {
                             let mode = match n {
@@ -764,10 +1034,10 @@ mod tests {
         p.click(cfg, count, now, x, y)
     }
     #[test]
-    fn all_five_pages_have_disjoint_in_bounds_targets_and_navigation() {
+    fn all_six_pages_have_disjoint_in_bounds_targets_and_navigation() {
         let mut panel = Panel::default();
         let mut cfg = Config::default();
-        for (page, len) in PAGES.into_iter().zip([16, 11, 8, 8, 6]) {
+        for (page, len) in PAGES.into_iter().zip([17, 16, 9, 9, 20, 7]) {
             tap(&mut panel, &mut cfg, Control::Nav(page), 100, 2);
             assert_eq!(panel.page, page);
             let boxes = targets(page);
@@ -781,6 +1051,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn city_picker_accepts_manual_and_searched_results_without_overlapping_targets() {
+        let mut p = Panel::on(Page::Sky);
+        let mut cfg = Config::default();
+        tap(&mut p, &mut cfg, Control::Pick, 0, 0);
+        let check = |p: &Panel| {
+            let boxes = p.controls();
+            for (i, (a, r)) in boxes.iter().enumerate() {
+                for (b, other) in &boxes[i + 1..] {
+                    assert!(!r.intersects(*other), "{a:?} {b:?}")
+                }
+            }
+        };
+        check(&p);
+        assert_eq!(p.click(&mut cfg, 0, 1, 240., 159.), Action::Change);
+        assert_eq!(cfg.location_mode, LocationMode::Manual);
+        tap(&mut p, &mut cfg, Control::Pick, 0, 0);
+        for ch in "Test".chars() {
+            assert_eq!(p.type_char(ch), Action::None)
+        }
+        assert_eq!(p.type_char('\r'), Action::Search);
+        p.results = Some((1..6).map(City::curated).collect());
+        check(&p);
+        assert_eq!(p.click(&mut cfg, 0, 2, 240., 161.), Action::Change);
+        assert_eq!(cfg.manual_city, "Jakarta");
+        assert!(!p.picker)
+    }
     #[test]
     fn reset_and_clear_require_independent_current_confirmations() {
         use Control::*;
@@ -815,7 +1112,7 @@ mod tests {
         for page in PAGES {
             tap(&mut p, &mut cfg, Nav(page), 500, 0);
             for (control, _) in targets(page) {
-                if matches!(control, Nav(_) | Reset | Clear | Preview) {
+                if matches!(control, Nav(_) | Reset | Clear | Preview | Pick | Refresh) {
                     continue;
                 }
                 let result = tap(&mut p, &mut cfg, control, 500, 0);
@@ -858,6 +1155,7 @@ mod tests {
         let mut render = |panel: &mut Panel, config: &Config, now| {
             panel.advance(now);
             let view = View {
+                city: None,
                 cfg: config,
                 count: 4,
                 media: &media,

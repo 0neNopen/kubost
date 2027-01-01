@@ -5,9 +5,52 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotchShape {
+    #[default]
+    Attached,
+    Floating,
+}
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SurfaceMaterial {
+    #[default]
+    Obsidian,
+    LiquidGlass,
+}
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocationMode {
+    #[default]
+    Auto,
+    Manual,
+}
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrayerMethod {
+    #[default]
+    Kemenag,
+    Mwl,
+    Isna,
+}
+pub const REMINDERS: [u32; 4] = [0, 5, 10, 15];
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    pub notch_shape: NotchShape,
+    pub material: SurfaceMaterial,
+    pub location_mode: LocationMode,
+    pub manual_city: String,
+    pub manual_lat: f64,
+    pub manual_lon: f64,
+    pub manual_timezone: String,
+    pub weather_enabled: bool,
+    pub weather_effects: bool,
+    pub prayer_enabled: bool,
+    pub prayer_method: PrayerMethod,
+    pub prayer_reminder_mins: u32,
     pub shrink_on_maximized: bool,
     pub show_synced_lyrics: bool,
     pub online_album_art: bool,
@@ -23,6 +66,18 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            notch_shape: NotchShape::Attached,
+            material: SurfaceMaterial::Obsidian,
+            location_mode: LocationMode::Auto,
+            manual_city: "Surakarta".into(),
+            manual_lat: -7.5755,
+            manual_lon: 110.8243,
+            manual_timezone: "Asia/Jakarta".into(),
+            weather_enabled: true,
+            weather_effects: true,
+            prayer_enabled: true,
+            prayer_method: PrayerMethod::Kemenag,
+            prayer_reminder_mins: 10,
             shrink_on_maximized: true,
             show_synced_lyrics: false,
             online_album_art: true,
@@ -49,6 +104,19 @@ impl Config {
             .ok()
             .and_then(|s| toml::from_str(&s).ok())
             .unwrap_or_default();
+        if !REMINDERS.contains(&cfg.prayer_reminder_mins) {
+            cfg.prayer_reminder_mins = 10;
+        }
+        if !(-90.0..=90.0).contains(&cfg.manual_lat)
+            || !(-180.0..=180.0).contains(&cfg.manual_lon)
+            || cfg.manual_city.trim().is_empty()
+        {
+            let d = Self::default();
+            cfg.manual_city = d.manual_city;
+            cfg.manual_lat = d.manual_lat;
+            cfg.manual_lon = d.manual_lon;
+            cfg.manual_timezone = d.manual_timezone;
+        }
         if !DELAYS.contains(&cfg.idle_delay_secs) {
             cfg.idle_delay_secs = 10
         }
@@ -110,6 +178,18 @@ mod tests {
             hover_delay_ms: 220,
             power_animations: false,
             persist_shelf: false,
+            notch_shape: NotchShape::Floating,
+            material: SurfaceMaterial::LiquidGlass,
+            location_mode: LocationMode::Manual,
+            manual_city: "Tokyo".into(),
+            manual_lat: 35.68,
+            manual_lon: 139.69,
+            manual_timezone: "Asia/Tokyo".into(),
+            weather_enabled: false,
+            weather_effects: false,
+            prayer_enabled: false,
+            prayer_method: PrayerMethod::Mwl,
+            prayer_reminder_mins: 5,
         };
         cfg.save(dir).unwrap();
         assert_eq!(Config::load(dir), cfg);

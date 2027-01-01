@@ -1,8 +1,8 @@
-# Kubost 1.1.0 design system
+# Kubost 1.2.0 design system
 
 ## Surface and spacing
 
-All dimensions below are device-independent pixels. Multiply Windows DPI by the selected scale. Keep the top edge at zero, including on fractional scales. The upper curves turn inward from the bezel. The lower corners use circular arcs tangent to the lip and sidewalls. The shell shades from `#070709` into `#121216` with an inset white lip at 11% opacity and one physical pixel of thickness.
+All dimensions below are device-independent pixels. Multiply Windows DPI by the selected scale. In Attached mode keep the top edge at zero, including on fractional scales. The upper curves turn inward from the bezel. The lower corners use circular arcs tangent to the lip and sidewalls. The shell shades from `#070709` into `#121216` with an inset white lip at 11% opacity and one physical pixel of thickness.
 
 | Surface | Size | Contents |
 | --- | --- | --- |
@@ -10,13 +10,29 @@ All dimensions below are device-independent pixels. Multiply Windows DPI by the 
 | Stealth Bezel Sliver | 104 × 11 or 118 × 11 during playback | Charge ribbon only. Playback adds a subtle wash and three centered pulses 2–4 high. |
 | Compact media | 208 × 32 | 20 × 20 cover, tinted clock or Kubo, and three 2.7-wide bars. |
 | Compact lyrics | 356 × 32 | Cover, a single ellipsized line, 12-unit clock and equalizer. |
-| Expanded Music with lyrics | 416 × 224 | Add two lyric rows between controls and the shifted timeline. |
-| Expanded | 416 × 190 | Two segments on the left, utility and a vector gear on the right. |
-| Shelf | Four 89 × 92 cards, gaps of 8 | Put the checkbox at top left and × at top right. Keep filename and size on separate lines. |
+| Expanded Music with lyrics | 460 × 224 | Add two lyric rows between controls and the shifted timeline. |
+| Expanded | 460 × 206 | Up to four segments on the left, utility and a vector gear on the right. |
+| Shelf | Four 96 × 92 cards, gaps of 8 | Put the checkbox at top left and × at top right. Keep filename and size on separate lines. |
 | Music | 64 × 64 cover with radius 12 | One title, one artist, three controls and a 3-high timeline. |
-| Control Panel | 640 × 460 client area | Five sections share a 174-wide sidebar and a 466-wide content pane. |
+| Control Panel | 640 × 460 client area | Six sections share a 174-wide sidebar and a 466-wide content pane. |
 
 Use Segoe UI with semibold emphasis, tabular numerals, single-line clipping and DirectWrite character ellipsis. Primary text and motion geometry use `#EFF2F7`, secondary text `#AAAAB4` and small details `#92929E`.
+
+## Floating and Liquid Glass
+
+Floating sits at y = 7 with radius 16 compact and 24 expanded. Its maximized capsule sits at y = 4 with radius 5 and height 10. Preserve the 104 or 118 width and scale the native input region along with the drawing. The contact shadow disappears in the sliver. Keep the ribbon on the exact lower curve in both shapes.
+
+Layer the Liquid Glass material over native backdrop blur when possible. Use a refractive gradient with a darker text zone, a 38–46% smoke layer, a white 24% contour and a Fresnel highlight. Brighten secondary text. Track horizontal movement with a localized radial glint. Use partially transparent Direct2D drawing on WARP and inspect against white and dark backgrounds.
+
+## Expanded navigation and sky
+
+The header has a segmented switcher for Shelf, Music, Weather and Prayer in that order. Remove disabled segments and dots. The side arrows sit in dedicated gutters. Active indicators measure 16 × 4. Reserve space for Kubo between navigation and time.
+
+Use a white QR card with four clear modules and whole-pixel module pitch at rest. Separate QR from the selection and removal controls. A sapphire drag highlight follows a lower contour that leans by at most four units. A 480 ms ripple radiates from the pointer or the center for phone uploads.
+
+Place the weather reading and Celsius range left of a layered vector sky. Warm rays and sunglasses mark clear days. A crescent and stars mark clear nights. Cloud layers soften into fog. Diagonal rain splashes on the lip while Kubo carries an umbrella. Storms add a short electric glint. End motion at a stable pose.
+
+Place the next prayer, sky-blue city, time, countdown and progress to the left of a 9% white divider. Use a 26-unit name and a 3-unit progress line. Draw a sine arch with five milestones, a transparent blue sky fill and a luminous ivory orb. Blend #38BDF8 through #3B82F6 to #818CF8. Interpolate the orb between neighboring times. Use a gold and emerald rim for the advance reminder.
 
 ## Horizon Power Edge
 
@@ -61,9 +77,10 @@ Sapphire `#0A84FF` identifies the drop zone and selection. Selected cards use a 
 Use `#09090C` for the sidebar, `#0D0D10` for the pane and `#131318` for grouped cards with a one-pixel white border at 7% opacity. Pair 16-unit vector icons with text and a muted selected capsule. All pages share the cube mark and version.
 
 - General groups startup, scale, fullscreen, `shrink_on_maximized`, `hover_delay_ms` (80, 120 or 220) and a guarded reset.
-- Appearance places a replayable miniature bezel above the delay and power controls. Cycle wake, listening and sleep on replay. The live status row is the only battery percentage label.
+- Appearance offers two shape and two material choices. It places a replayable miniature bezel above the delay and power controls. Cycle wake, listening and sleep on replay. The live status row is the only battery percentage label.
 - Music groups dynamic color, opt-in `show_synced_lyrics` and default-on `online_album_art`. Include the provider disclosure and session card.
 - Shelf presents `persist_shelf`, the count, guarded clear and a folder shortcut.
+- Sky & Prayer provides location, city selection and search, weather switches, prayer methods and advance reminders.
 - About enlarges the cube above the version, technology, license and file shortcut.
 
 ## Review

@@ -98,7 +98,8 @@ pub struct Window {
     pub hwnd: HWND,
     icons: Vec<HICON>,
     probe: bool,
-    last: Option<(i32, i32, i32)>,
+    last: Option<(i32, i32, i32, i32, i32)>,
+    blur: bool,
 }
 pub fn dpi() -> f32 {
     unsafe { GetDpiForSystem() as f32 / 96. }
@@ -190,6 +191,7 @@ impl Window {
                 icons: Vec::new(),
                 probe,
                 last: None,
+                blur: false,
             };
             if !overlay {
                 let dark = 1i32;
@@ -241,12 +243,22 @@ impl Window {
     /// outside the silhouette in the native window region for edge coverage.
     pub fn region(&mut self, f: &crate::core::state::Frame, scale: f32) {
         let w = (f.w * scale).ceil() as i32;
-        let h = (f.h * scale).ceil() as i32;
-        let dy = -(f.slide * f.h * scale) as i32;
-        if self.last == Some((w, h, dy)) {
+        let h = if f.h <= 11. {
+            ((f.top + f.h) * scale).ceil() as i32 - (f.top * scale).round() as i32
+        } else {
+            (f.h * scale).ceil() as i32
+        };
+        if !self.probe && self.blur != f.glass {
+            self.blur = f.glass;
+            native_glass(self.hwnd, f.glass)
+        }
+        let dy = ((f.top - f.slide * (f.h + f.top)) * scale).round() as i32;
+        let shape = (f.floating * 64.) as i32;
+        let lean = (f.lean * scale).round() as i32;
+        if self.last == Some((w, h, dy, shape, lean)) {
             return;
         }
-        self.last = Some((w, h, dy));
+        self.last = Some((w, h, dy, shape, lean));
         let points = outline(f, scale, w, h, dy);
         unsafe {
             let region = CreatePolygonRgn(&points, WINDING);
@@ -335,27 +347,86 @@ pub fn schedule(hwnd: HWND, now: u64, deadline: u64) {
     }
 }
 
+// Resolve the optional composition policy at runtime. The D2D veil remains
+// independently legible if this API or the compositor effect is unavailable.
+fn native_glass(hwnd: HWND, on: bool) {
+    #[repr(C)]
+    struct Policy {
+        state: u32,
+        flags: u32,
+        gradient: u32,
+        animation: u32,
+    }
+    #[repr(C)]
+    struct Attribute {
+        kind: u32,
+        data: *mut Policy,
+        len: usize,
+    }
+    unsafe {
+        let Ok(module) = GetModuleHandleW(w!("user32.dll")) else {
+            return;
+        };
+        let Some(proc) = windows::Win32::System::LibraryLoader::GetProcAddress(
+            module,
+            windows::core::s!("SetWindowCompositionAttribute"),
+        ) else {
+            return;
+        };
+        let set: unsafe extern "system" fn(HWND, *const Attribute) -> i32 =
+            std::mem::transmute(proc);
+        let mut policy = Policy {
+            // ACCENT_ENABLE_ACRYLICBLURBEHIND (4) with minimal alpha (0x01) lets
+            // Windows 11 supply live Gaussian blur while Direct2D controls the tint.
+            state: if on { 4 } else { 0 },
+            flags: if on { 2 } else { 0 },
+            gradient: if on { 0x0114_0c08 } else { 0 },
+            animation: 0,
+        };
+        let attr = Attribute {
+            kind: 19,
+            data: &mut policy,
+            len: size_of::<Policy>(),
+        };
+        set(hwnd, &attr);
+    }
+}
 fn outline(f: &crate::core::state::Frame, scale: f32, w: i32, h: i32, dy: i32) -> Vec<POINT> {
     let left = (WIDTH * scale - w as f32) * 0.5;
     let right = left + w as f32;
-    let (ear, radius) = crate::ui::layout::corners(f.h, f.panel);
+    let (ear, radius, top) = crate::ui::layout::shell(f);
+    let top = top * scale;
+    let lean = f.lean * scale;
     let (ear, radius) = (ear * scale, radius * scale);
-    let margin = if f.h < 13. { 0. } else { 1.5 };
+    let margin = if f.h < 13. {
+        0.
+    } else if f.floating > 0.99 {
+        3. * scale
+    } else {
+        1.5
+    };
     let mut points = Vec::with_capacity(40);
     for (x, sign) in [(left, -1.), (right, 1.)] {
         let mut side = Vec::new();
         for i in 0..=8 {
             let a = i as f32 * std::f32::consts::FRAC_PI_2 / 8.;
             side.push(POINT {
-                x: (x + sign * (margin + ear * (1. - a.sin()))).round() as i32,
-                y: (ear * (1. - a.cos())).round() as i32 + dy,
+                x: (x + sign * (margin + ear * (1. - a.sin()) - top * (1. - a.sin()))).round()
+                    as i32,
+                y: ((ear + top) * (1. - a.cos())).round() as i32 + dy,
             });
         }
         for i in 0..=10 {
             let a = i as f32 * std::f32::consts::FRAC_PI_2 / 10.;
             side.push(POINT {
-                x: (x + sign * ((radius + margin) * a.cos() - radius)).round() as i32,
-                y: ((h as f32 - radius + (radius + margin) * a.sin()).round() as i32).min(h) + dy,
+                x: (x + lean + sign * ((radius + margin) * a.cos() - radius)).round() as i32,
+                y: ((h as f32 - radius + (radius + margin) * a.sin()).round() as i32).min(
+                    h + if f.floating > 0.99 && f.h > 14. {
+                        (3. * scale) as i32
+                    } else {
+                        0
+                    },
+                ) + dy,
             });
         }
         if sign > 0. {
@@ -369,6 +440,32 @@ fn outline(f: &crate::core::state::Frame, scale: f32, w: i32, h: i32, dy: i32) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn floating_sliver_has_a_clear_gap_and_bounded_bottom() {
+        let mut s = crate::core::state::State::new(
+            crate::config::Config {
+                notch_shape: crate::config::NotchShape::Floating,
+                ..Default::default()
+            },
+            1,
+        );
+        s.window_state = super::super::system::PrimaryWindowState::Maximized;
+        s.step(2000, 0);
+        let f = s.step(2500, 0);
+        assert_eq!((f.h, f.top), (10., 4.));
+        for k in [1f32, 1.25, 1.5, 2.] {
+            let points = outline(
+                &f,
+                k,
+                (f.w * k).ceil() as i32,
+                (10. * k).ceil() as i32,
+                (4. * k).round() as i32,
+            );
+            assert!(points
+                .iter()
+                .all(|p| p.y >= (4. * k).round() as i32 && p.y <= (14. * k).ceil() as i32))
+        }
+    }
     #[test]
     fn sliver_never_intercepts_the_row_below_it() {
         let mut s = crate::core::state::State::new(Default::default(), 1);

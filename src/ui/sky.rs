@@ -1,0 +1,512 @@
+use super::{layout::*, notch::Scene, renderer::*};
+use crate::core::{
+    color::Rgb,
+    prayer::{countdown, hhmm, NAMES},
+    state::{tabs, Frame, Share},
+    weather::WeatherMood::{self, *},
+};
+use std::f32::consts::{PI, TAU};
+use windows::core::Result;
+fn dot(c: &Canvas, x: f32, y: f32, r: f32, ink: u32, a: f32) {
+    c.fill(rect(x - r, y - r, r * 2., r * 2.), r, rgb(ink), a)
+}
+pub fn tint(m: WeatherMood) -> Rgb {
+    rgb(match m {
+        ClearDay => 0xffc869,
+        ClearNight => 0x819eff,
+        Rain => 0x5ebeff,
+        Storm => 0x9098e8,
+        _ => 0xb3c3da,
+    })
+}
+pub fn navigation(c: &Canvas, s: &Scene) -> Result<()> {
+    let f = s.frame;
+    for (area, d) in [(BACK, -1), (FORWARD, 1)] {
+        let (x, y) = area.center();
+        let sign = d as f32;
+        for dy in [-4., 4.] {
+            c.line(
+                (x + sign * 2., y),
+                (x - sign * 2., y + dy),
+                1.5,
+                rgb(WHITE),
+                if s.hover == Some(Hit::Page(d)) {
+                    0.9
+                } else {
+                    0.35
+                },
+            )
+        }
+    }
+    let y = 194. + f.band * 18.;
+    let mut x = CX - 8. - 4. * (1. + f.weather_tab as u8 as f32 + f.prayer_tab as u8 as f32);
+    for tab in tabs(f.weather_tab, f.prayer_tab) {
+        let active = tab == s.tab;
+        let w = if active { 16. } else { 4. };
+        c.fill(
+            rect(x, y - 2., w, 4.),
+            2.,
+            rgb(WHITE),
+            if active { 0.8 } else { 0.23 },
+        );
+        x += w + 4.;
+    }
+    Ok(())
+}
+pub fn share(c: &mut Canvas, view: &Share) -> Result<()> {
+    if let Some(q) = &view.matrix {
+        let n = q.size + 2 * crate::core::qr::QUIET;
+        let unit = (QR_CARD.w / (c.px * n as f32)).floor() * c.px;
+        let origin = |v: f32| ((v - unit * n as f32 / 2.) / c.px).round() * c.px;
+        let (cx, cy) = QR_CARD.center();
+        let (x, y) = (origin(cx), origin(cy));
+        c.fill(QR_CARD, 9., rgb(0xffffff), 1.);
+        for row in 0..n {
+            let mut start = 0;
+            while start < n {
+                if !q.with_margin(start, row) {
+                    start += 1;
+                    continue;
+                }
+                let mut end = start + 1;
+                while end < n && q.with_margin(end, row) {
+                    end += 1
+                }
+                c.fill(
+                    rect(
+                        x + start as f32 * unit,
+                        y + row as f32 * unit,
+                        (end - start) as f32 * unit,
+                        unit,
+                    ),
+                    0.,
+                    rgb(0x040507),
+                    1.,
+                );
+                start = end;
+            }
+        }
+        c.text(
+            "Scan to transfer",
+            rect(208., 54., 238., 28.),
+            18,
+            true,
+            false,
+            WHITE,
+        )?;
+        c.text(
+            "Use trusted Wi-Fi  ·  HTTP",
+            rect(208., 82., 238., 21.),
+            12,
+            false,
+            false,
+            SECONDARY,
+        )?;
+        let (base, key) = view.url.split_once("/t/").unwrap_or((&view.url, ""));
+        c.text(
+            &format!("{base}/t/"),
+            rect(208., 105., 238., 18.),
+            11,
+            false,
+            false,
+            WHITE,
+        )?;
+        c.text(key, rect(208., 123., 238., 18.), 11, false, false, WHITE)?;
+        c.text(
+            &format!(
+                "{:02}:{:02}   ·   {} transfer{}",
+                view.seconds / 60,
+                view.seconds % 60,
+                view.count,
+                if view.count == 1 { "" } else { "s" }
+            ),
+            rect(208., 147., 146., 31.),
+            13,
+            true,
+            false,
+            0x8ad4ff,
+        )?;
+    } else {
+        c.text(&view.url, rect(50., 78., 390., 53.), 16, true, true, WHITE)?;
+    }
+    c.fill(STOP, 12., rgb(WHITE), 0.12);
+    c.text(
+        if view.matrix.is_some() {
+            "Stop"
+        } else {
+            "Back"
+        },
+        STOP,
+        13,
+        true,
+        true,
+        WHITE,
+    )
+}
+fn cloud(c: &Canvas, x: f32, y: f32, k: f32, a: f32, ink: u32) -> Result<()> {
+    let at = |u: f32, v: f32| (x + u * k, y + v * k);
+    let path = c.path(at(-28., 10.), true, |p| {
+        curve(p, at(-44., 9.), at(-42., -12.), at(-24., -11.));
+        curve(p, at(-18., -38.), at(19., -33.), at(20., -11.));
+        curve(p, at(42., -16.), at(46., 9.), at(29., 10.));
+    })?;
+    c.linear(
+        &path,
+        at(0., -28.),
+        at(0., 11.),
+        &[(0., rgb(ink), a), (1., rgb(0x687899), a * 0.55)],
+        false,
+    )
+}
+fn star(c: &Canvas, x: f32, y: f32, r: f32, a: f32) -> Result<()> {
+    let points: [_; 8] = std::array::from_fn(|i| {
+        let t = i as f32 * PI / 4.;
+        let len = if i % 2 == 0 { r } else { r * 0.29 };
+        (x + len * t.cos(), y + len * t.sin())
+    });
+    c.polygon(&points, rgb(0xdceaff), a)
+}
+fn moon(c: &Canvas, x: f32, y: f32, k: f32, a: f32) -> Result<()> {
+    let at = |u: f32, v: f32| (x + u * k, y + v * k);
+    let shape = c.path(at(-3., -22.), true, |p| {
+        curve(p, at(-31., -16.), at(-24., 21.), at(0., 21.));
+        curve(p, at(11., 21.), at(19., 15.), at(22., 5.));
+        curve(p, at(2., 15.), at(-14., -6.), at(-3., -22.));
+    })?;
+    c.linear(
+        &shape,
+        at(0., -22.),
+        at(0., 21.),
+        &[(0., rgb(0xf8faff), a), (1., rgb(0xb7d3ff), a)],
+        false,
+    )
+}
+fn rain(c: &Canvas, x: f32, y: f32, w: f32, h: f32, t: f32, a: f32) {
+    for i in 0..19 {
+        let u = x + (i * 173 % 97) as f32 * w / 97.;
+        let phase = (i as f32 * 0.381 + t * 2.5).fract();
+        let v = y + phase * (h - 5.);
+        c.line(
+            (u + 2.1, v),
+            (u, v + 5.),
+            0.88,
+            rgb(0x91cbff),
+            a * (0.46 + phase * 0.4),
+        );
+        if phase > 0.75 {
+            let p = (phase - 0.75) * 4.;
+            for d in [-1., 1.] {
+                dot(
+                    c,
+                    u + d * 2.8 * p,
+                    y + h - 1.8 - (PI * p).sin() * 2.5,
+                    0.82,
+                    0xb3ecff,
+                    a * (1. - p),
+                );
+            }
+        }
+    }
+}
+pub fn compact(c: &mut Canvas, f: &Frame, m: WeatherMood) -> Result<()> {
+    let t = f.atmosphere;
+    let a = (t * PI).sin();
+    let half = f.w / 2. - 21.;
+    match m {
+        Rain | Storm => {
+            rain(c, CX - half, 1., half * 2., f.h - 1., t, a * 0.55);
+            if m == Storm {
+                cloud(c, CX - 38. + 8. * t, 9., 0.3, a * 0.48, 0x939aba)?;
+                if (0.42..0.46).contains(&t) {
+                    c.line((CX - 37., 29.), (CX + 37., 29.), 1., rgb(0xbfdfff), 0.62)
+                }
+            }
+        }
+        ClearDay => {
+            for i in 0..4 {
+                let x = CX + half - i as f32 * 6. - t * 10.;
+                c.polygon(
+                    &[(x, 0.), (x + 5., 0.), (x - 15., 24.), (x - 24., 24.)],
+                    tint(m),
+                    0.048 * a,
+                )?;
+            }
+        }
+        ClearNight => {
+            moon(c, CX + half - 5., 11., 0.21, a * 0.9)?;
+            for i in 0..6 {
+                star(
+                    c,
+                    CX + if i < 3 { -half } else { 30. } + (i % 3) as f32 * 10.,
+                    7. + (i * 7 % 15) as f32,
+                    1.9,
+                    a * 0.8,
+                )?
+            }
+        }
+        Cloudy | Fog => {
+            for i in 0..2 {
+                cloud(
+                    c,
+                    CX - 42. + 74. * i as f32 + 12. * t,
+                    10.,
+                    0.53,
+                    a * 0.22,
+                    0xe1e9f5,
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+pub fn weather(c: &mut Canvas, f: &Frame) -> Result<()> {
+    let name = f
+        .sky
+        .city
+        .as_ref()
+        .map_or("Location unavailable", |v| &v.name);
+    let Some(w) = f.sky.weather else {
+        c.text(name, rect(45., 75., 398., 34.), 19, true, true, WHITE)?;
+        return c.text(
+            "Weather unavailable  ·  Check Sky & Prayer",
+            rect(45., 113., 398., 26.),
+            13,
+            false,
+            true,
+            SECONDARY,
+        );
+    };
+    c.text(name, CITY, 14, true, false, 0x91d6ff)?;
+    c.text(
+        &format!("{}°C", w.temp),
+        TEMPERATURE,
+        43,
+        true,
+        false,
+        WHITE,
+    )?;
+    c.text(
+        w.label(),
+        rect(46., 138., 191., 21.),
+        15,
+        true,
+        false,
+        WHITE,
+    )?;
+    c.text(
+        &format!("Feels like {}°   ·   H {}°   L {}°", w.feels, w.high, w.low),
+        rect(46., 160., 194., 21.),
+        12,
+        false,
+        false,
+        SECONDARY,
+    )?;
+    let t = f.atmosphere;
+    let pulse = (PI * t).sin();
+    let offset = (TAU * t).sin() * 5.;
+    let bg = c.path((246., 56.), true, |p| {
+        to(p, (445., 56.));
+        to(p, (445., 182.));
+        to(p, (246., 182.));
+    })?;
+    c.wash(&bg, (346., 112.), 98., tint(w.mood), 0.19 + pulse * 0.07)?;
+    match w.mood {
+        ClearDay => {
+            let (x, y) = (356., 105.);
+            for i in 0..12 {
+                let a = i as f32 * PI / 6. + offset * 0.024;
+                let point = |r: f32| (x + a.cos() * r, y + a.sin() * r);
+                c.line(point(34.), point(39. + pulse * 3.), 2., rgb(0xffd790), 0.8)
+            }
+            c.wash(&bg, (x, y), 62., rgb(0xffb030), 0.43)?;
+            dot(c, x, y, 26., 0xffcb65, 1.);
+            dot(c, x - 1., y - 2., 24., 0xffe099, 1.);
+            cloud(c, 314. + offset, 145., 0.99, 0.95, 0xfafaff)?;
+            cloud(c, 374. + offset, 151., 0.71, 0.77, 0xffefe6)?;
+        }
+        ClearNight => {
+            for i in 0..19 {
+                star(
+                    c,
+                    274. + (i * 83 % 143) as f32,
+                    68. + (i * 53 % 94) as f32,
+                    if i % 4 == 0 { 3.5 } else { 1.7 },
+                    0.65 + 0.32 * (i as f32 + t * TAU).sin(),
+                )?
+            }
+            moon(c, 365., 103., 1.24, 1.)?;
+            cloud(c, 323. + offset, 147., 0.98, 0.42, 0xc2d4fe)?;
+        }
+        _ => {
+            let storm = w.mood == Storm;
+            cloud(c, 369. + offset, 100., 1.04, 0.65, 0x879dbe)?;
+            cloud(
+                c,
+                330. - offset,
+                114.,
+                1.32,
+                0.98,
+                if storm { 0x7889ae } else { 0xe6efff },
+            )?;
+            if matches!(w.mood, Rain | Storm) {
+                rain(c, 295., 135., 99., 35., t, 0.92)
+            }
+            if storm {
+                c.polygon(
+                    &[
+                        (341., 111.),
+                        (353., 111.),
+                        (343., 129.),
+                        (353., 129.),
+                        (325., 160.),
+                        (334., 137.),
+                        (325., 137.),
+                    ],
+                    rgb(0xf7de94),
+                    1.,
+                )?;
+                if (0.43..0.45).contains(&t) {
+                    c.wash(&bg, (345., 120.), 87., rgb(0xc2e2ff), 0.45)?;
+                }
+            }
+            if w.mood == Fog {
+                for i in 0..3 {
+                    let y = 140. + i as f32 * 9.;
+                    c.line(
+                        (292. + offset, y),
+                        (390. + offset, y),
+                        2.,
+                        rgb(0xa3b5c9),
+                        0.5,
+                    )
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn prayer(c: &mut Canvas, f: &Frame) -> Result<()> {
+    let Some(p) = &f.sky.prayer else {
+        return c.text(
+            "Schedule unavailable  ·  Check Sky & Prayer",
+            rect(47., 84., 394., 50.),
+            15,
+            true,
+            true,
+            SECONDARY,
+        );
+    };
+    let city = f.sky.city.as_ref().map_or("", |c| c.name.as_str());
+    const BLUE: u32 = 0x4cc2ff;
+    c.text(
+        if p.tomorrow { "Next, tomorrow" } else { "Next" },
+        rect(39., 51., 162., 15.),
+        11,
+        true,
+        false,
+        SECONDARY,
+    )?;
+    c.text(city, rect(39., 66., 155., 16.), 12, true, false, BLUE)?;
+    c.text(NAMES[p.next], PRAYER_NAME, 26, true, false, WHITE)?;
+    c.text(
+        &hhmm(p.time),
+        rect(39., 125., 57., 26.),
+        17,
+        true,
+        false,
+        WHITE,
+    )?;
+    c.text(
+        &countdown(p.remaining),
+        rect(97., 126., 101., 26.),
+        12,
+        true,
+        false,
+        BLUE,
+    )?;
+    c.fill(PRAYER_PROGRESS, 1.5, rgb(WHITE), 0.13);
+    if p.progress > 0. {
+        c.fill(
+            Rect {
+                w: PRAYER_PROGRESS.w * p.progress,
+                ..PRAYER_PROGRESS
+            },
+            1.5,
+            rgb(BLUE),
+            1.,
+        )
+    }
+    c.line((201., 55.), (201., 180.), c.px, rgb(WHITE), 0.09);
+    let point = |t: f32| (235.5 + t * 192., 127. - 50. * (t * PI).sin());
+    let path = |fill: bool| {
+        c.path(point(0.), fill, |sink| {
+            for i in 1..=96 {
+                to(sink, point(i as f32 / 96.))
+            }
+            if fill {
+                to(sink, (427.5, 143.));
+                to(sink, (235.5, 143.))
+            }
+        })
+    };
+    c.linear(
+        &path(true)?,
+        (0., 77.),
+        (0., 143.),
+        &[
+            (0., rgb(0x3584ff), 0.36),
+            (0.65, rgb(0x436fe1), 0.12),
+            (1., rgb(0x4264ba), 0.),
+        ],
+        false,
+    )?;
+    c.linear(
+        &path(false)?,
+        point(0.),
+        point(1.),
+        &[
+            (0., rgb(0x38bdf8), 1.),
+            (0.5, rgb(0x3b82f6), 1.),
+            (1., rgb(0x818cf8), 1.),
+        ],
+        true,
+    )?;
+    for (i, name) in NAMES.iter().enumerate() {
+        let (x, y) = point(i as f32 / 4.);
+        let r = milestone(i);
+        let active = i == p.next && !p.tomorrow;
+        dot(c, x, y, 3.8, 0x151b2a, 1.);
+        dot(c, x, y, 2.4, if active { 0xffd986 } else { 0xbce1ff }, 1.);
+        c.text(
+            name,
+            Rect { h: 17., ..r },
+            11,
+            true,
+            true,
+            if active { BLUE } else { WHITE },
+        )?;
+        c.text(
+            &hhmm(p.today[i]),
+            Rect {
+                y: r.y + 17.,
+                h: 17.,
+                ..r
+            },
+            11,
+            false,
+            true,
+            if active { WHITE } else { SECONDARY },
+        )?;
+    }
+    let (x, y) = point(f.orb);
+    let halo = c.path((x - 23., y - 23.), true, |g| {
+        to(g, (x + 23., y - 23.));
+        to(g, (x + 23., y + 23.));
+        to(g, (x - 23., y + 23.))
+    })?;
+    c.wash(&halo, (x, y), 21., rgb(0xffba55), 0.66)?;
+    dot(c, x, y, 6.2, 0xffcf79, 1.);
+    dot(c, x, y, 4.8, 0xfff1ca, 1.);
+    Ok(())
+}

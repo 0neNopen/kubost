@@ -31,32 +31,70 @@ pub(super) fn draw_at(c: &mut Canvas, s: &Scene, origin: (f32, f32), scale: f32)
     if f.h < 0.5 || f.slide >= 1. {
         return Ok(());
     }
-    c.transform(origin.0, origin.1 - f.slide * f.h * scale, scale);
+    c.transform(
+        origin.0,
+        origin.1 + (f.top - f.slide * (f.h + f.top)) * scale,
+        scale,
+    );
+    c.translucent = f.glass;
     let left = CX - f.w / 2.;
     let right = CX + f.w / 2.;
     let h = f.h;
-    let (ear, r) = corners(h, f.panel);
+    let (ear, r, top) = shell(f);
     let k = 0.552285;
-    let shell = c.path((left - ear, 0.), true, |p| {
+    let shell = c.path((left - ear + top, 0.), true, |p| {
         curve(
             p,
-            (left - ear + k * ear, 0.),
-            (left, ear - k * ear),
-            (left, ear),
+            (left + (top - ear) * (1. - k), 0.),
+            (left, (top + ear) * (1. - k)),
+            (left, top + ear),
         );
-        to(p, (left, h - r));
-        lower_arc(p, (left + r, h), r);
-        to(p, (right - r, h));
-        lower_arc(p, (right, h - r), r);
-        to(p, (right, ear));
+        to(p, (left + f.lean, h - r));
+        lower_arc(p, (left + f.lean + r, h), r);
+        to(p, (right + f.lean - r, h));
+        lower_arc(p, (right + f.lean, h - r), r);
+        to(p, (right, top + ear));
         curve(
             p,
-            (right, ear - k * ear),
-            (right + ear - k * ear, 0.),
-            (right + ear, 0.),
+            (right, (top + ear) * (1. - k)),
+            (right + (ear - top) * (1. - k), 0.),
+            (right + ear - top, 0.),
         );
     })?;
-    c.glass(&shell, h)?;
+    if f.floating > 0.8 && h > 14. {
+        for i in 1..=5 {
+            let d = i as f32 * 0.6;
+            c.outline(
+                rect(left - d * 0.5, 1., f.w + d, h + d * 0.3),
+                r + d * 0.5,
+                rgb(0),
+                0.050 * f.floating,
+                d,
+            );
+        }
+    }
+    if f.glass {
+        c.liquid(&shell, h)?;
+        if let Some(x) = f.glint {
+            c.wash(&shell, (CX + x, 0.), 47., rgb(0xf5faff), 0.165)?;
+        }
+    } else {
+        c.glass(&shell, h)?;
+    }
+    if let Some(weather) = f.sky.weather.filter(|_| f.weather_tab) {
+        if f.glass {
+            c.wash(
+                &shell,
+                (right - 12., 2.),
+                f.w * 0.6,
+                super::sky::tint(weather.mood),
+                0.079,
+            )?;
+        }
+        if f.atmosphere > 0. && f.panel < 0.05 {
+            super::sky::compact(c, f, weather.mood)?;
+        }
+    }
     let panel = ((f.panel - 0.54) / 0.46).clamp(0., 1.);
     let compact = (1. - f.panel * 1.65).max(0.);
     let media = (if s.tab == Tab::Music { panel } else { 0. }) + compact * f.media;
@@ -79,6 +117,8 @@ pub(super) fn draw_at(c: &mut Canvas, s: &Scene, origin: (f32, f32), scale: f32)
     }
     let white = rgb(0xffffff);
     let y = h - c.px * 0.65;
+    let left = left + f.lean;
+    let right = right + f.lean;
     let rim = c.path((left + c.px, h - r), false, |p| {
         curve(
             p,
@@ -98,6 +138,8 @@ pub(super) fn draw_at(c: &mut Canvas, s: &Scene, origin: (f32, f32), scale: f32)
     if media > 0. {
         c.stroke(&rim, f.tint, media * f.wash * 0.23, c.px)
     }
+    let left = left - f.lean;
+    let right = right - f.lean;
     if f.sweep >= 0. {
         let center = left + r + 14. + f.sweep * (f.w - 2. * r - 28.);
         let strength = (f.sweep * PI).sin() * 0.65;
@@ -118,6 +160,19 @@ pub(super) fn draw_at(c: &mut Canvas, s: &Scene, origin: (f32, f32), scale: f32)
             c.alpha = f.edge_opacity;
             super::power::horizon(c, f, r, s.status)?;
         }
+        if f.reminder && f.edge_opacity > 0. {
+            c.wash(&shell, (CX, h + 12.), 86., rgb(0xeabe55), 0.15)?;
+            c.stroke(&rim, rgb(0xffdb88), 0.54, 1.6);
+            for d in [-1., 1.] {
+                c.wash(
+                    &shell,
+                    (CX + d * f.w * 0.33, h + 10.),
+                    48.,
+                    rgb(0x40dfa1),
+                    0.25,
+                )?;
+            }
+        }
         if f.slim > 0. && f.media > 0. {
             c.alpha = f.slim * f.media * compact;
             for (i, b) in f.bars.into_iter().enumerate() {
@@ -130,7 +185,17 @@ pub(super) fn draw_at(c: &mut Canvas, s: &Scene, origin: (f32, f32), scale: f32)
                 );
             }
         }
-        if content > 0. {
+        if let Some(label) = &f.arrival {
+            c.alpha = content;
+            c.text(
+                label,
+                rect(CX - 72., 3., 144., 24.),
+                14,
+                true,
+                true,
+                0xffe5a5,
+            )?;
+        } else if content > 0. {
             if f.companion > 0. {
                 c.alpha = content * f.companion * (1. - f.strip);
                 super::kinetic::draw(c, f, s.status.tone())?;
@@ -161,26 +226,54 @@ pub(super) fn draw_at(c: &mut Canvas, s: &Scene, origin: (f32, f32), scale: f32)
         }
     }
     if panel > 0. {
-        let zoom = h / (190. + 34. * f.band);
+        let zoom = h / (206. + 18. * f.band);
         c.transform(
             origin.0 + CX * (1. - zoom) * scale,
-            origin.1 - f.slide * h * scale,
+            origin.1 + (f.top - f.slide * (h + f.top)) * scale,
             zoom * scale,
         );
         c.alpha = panel;
         header(c, s)?;
-        if s.tab == Tab::Shelf {
-            shelf(c, s)?
-        } else {
-            music(c, s)?
+        match s.tab {
+            Tab::Shelf => {
+                if let Some(view) = &f.share {
+                    super::sky::share(c, view)?
+                } else {
+                    shelf(c, s)?
+                }
+            }
+            Tab::Music => music(c, s)?,
+            Tab::Weather => super::sky::weather(c, f)?,
+            Tab::Prayer => super::sky::prayer(c, f)?,
         }
+        super::sky::navigation(c, s)?;
     }
-    c.transform(origin.0, origin.1 - f.slide * h * scale, scale);
+    c.transform(
+        origin.0,
+        origin.1 + (f.top - f.slide * (h + f.top)) * scale,
+        scale,
+    );
     c.alpha = 1.;
     if s.drag {
         c.stroke(&rim, rgb(BLUE), 1., 2.);
+        c.wash(&shell, (CX + f.lean * 32., h + 12.), 110., rgb(BLUE), 0.33)?;
+    }
+    if let Some((x, t)) = f.ripple {
+        for side in [-1., 1.] {
+            let wave = CX + x + side * t * (f.w * 0.61 - side * x);
+            for j in 0..3 {
+                let offset = j as f32;
+                let center = wave - side * offset * 16.;
+                let a = (1. - t).powi(2)
+                    * (1. - 0.24 * offset)
+                    * (0.8 + 0.2 * (TAU * (t * 3. - offset * 0.25)).cos());
+                c.wash(&shell, (center, h), 34. - offset * 6., rgb(BLUE), a)?;
+                c.wash(&shell, (center, h), 11. - offset * 2., rgb(0x91dfff), a)?;
+            }
+        }
     }
     c.transform(0., 0., 1.);
+    c.translucent = false;
     Ok(())
 }
 
@@ -254,13 +347,14 @@ fn utility(c: &mut Canvas, s: &Scene, center: f32, y: f32, compact: bool) -> Res
 }
 
 fn header(c: &mut Canvas, s: &Scene) -> Result<()> {
-    let glass = rect(29., 9., 134., 31.);
+    let tabs = crate::core::state::tabs(s.frame.weather_tab, s.frame.prayer_tab);
+    let n = 2 + usize::from(s.frame.weather_tab) + usize::from(s.frame.prayer_tab);
+    let last = TABS[n - 1];
+    let glass = rect(29., 9., last.x + last.w - 26., 32.);
     c.fill(glass, 15.5, rgb(WHITE), 0.055);
     c.outline(glass, 15.5, rgb(WHITE), 0.07, c.px);
-    for (i, (tab, label)) in [(Tab::Shelf, "Shelf"), (Tab::Music, "Music")]
-        .into_iter()
-        .enumerate()
-    {
+    for (i, tab) in tabs.enumerate() {
+        let label = tab.label();
         let active = tab == s.tab;
         let hover = s.hover == Some(Hit::Tab(tab));
         if active || hover {
@@ -279,7 +373,7 @@ fn header(c: &mut Canvas, s: &Scene) -> Result<()> {
     if let Some(p) = s.frame.shelf_pose {
         super::kinetic::kubo(
             c,
-            (CX, 24.),
+            (303., 24.),
             8.8,
             p,
             0.,
@@ -287,7 +381,7 @@ fn header(c: &mut Canvas, s: &Scene) -> Result<()> {
             rgb(BLUE),
         )?;
     }
-    utility(c, s, 334., 24.5, false)?;
+    utility(c, s, 382., 24.5, false)?;
     if s.hover == Some(Hit::Gear) {
         c.fill(GEAR, 14., rgb(WHITE), 0.09)
     }
@@ -309,7 +403,7 @@ fn header(c: &mut Canvas, s: &Scene) -> Result<()> {
         1.,
         1.3,
     );
-    c.line((31., 46.), (409., 46.), c.px, rgb(WHITE), 0.075);
+    c.line((31., 46.), (457., 46.), c.px, rgb(WHITE), 0.075);
     Ok(())
 }
 fn artwork(c: &Canvas, s: &Scene, r: Rect, radius: f32) -> Result<()> {
@@ -355,7 +449,7 @@ fn music(c: &mut Canvas, s: &Scene) -> Result<()> {
         artwork(c, s, rect(CX - 18., 75., 36., 36.), 10.)?;
         return c.text(
             "Nothing playing",
-            rect(72., 118., 296., 25.),
+            rect(96., 118., 296., 25.),
             14,
             true,
             true,
@@ -434,7 +528,7 @@ fn music(c: &mut Canvas, s: &Scene) -> Result<()> {
         }
         c.text(
             &time(elapsed),
-            rect(36., rail.y + 6., 60., 21.),
+            rect(45., rail.y + 6., 60., 21.),
             11,
             false,
             false,
@@ -442,7 +536,7 @@ fn music(c: &mut Canvas, s: &Scene) -> Result<()> {
         )?;
         c.text(
             &time(total),
-            rect(361., rail.y + 6., 47., 21.),
+            rect(390., rail.y + 6., 52., 21.),
             11,
             false,
             true,
@@ -455,9 +549,16 @@ fn shelf(c: &mut Canvas, s: &Scene) -> Result<()> {
     let len = s.shelf.entries.len();
     let blue = rgb(BLUE);
     if s.drag {
-        c.fill(rect(25., 51., 390., 125.), 16., blue, 0.065);
-        c.outline(rect(25., 51., 390., 125.), 16., blue, 0.95, 1.45);
+        c.fill(rect(33., 48., 422., 134.), 16., blue, 0.065);
+        c.outline(rect(33., 48., 422., 134.), 16., blue, 0.95, 1.45);
     }
+    c.fill(
+        QR,
+        10.,
+        rgb(WHITE),
+        if s.hover == Some(Hit::Qr) { 0.18 } else { 0.08 },
+    );
+    c.text("QR", QR, 12, true, true, WHITE)?;
     if len == 0 {
         let stroke = if s.drag { blue } else { rgb(SECONDARY) };
         c.line((CX, 85.), (CX, 103.), 2., stroke, 1.);
@@ -471,7 +572,7 @@ fn shelf(c: &mut Canvas, s: &Scene) -> Result<()> {
             } else {
                 "Drop files here"
             },
-            rect(80., 120., 280., 27.),
+            rect(104., 120., 280., 27.),
             14,
             true,
             true,
@@ -536,7 +637,7 @@ fn shelf(c: &mut Canvas, s: &Scene) -> Result<()> {
             if over { WHITE } else { SECONDARY },
         )?;
     }
-    c.line((326., 56.), (326., 66.), c.px, rgb(WHITE), 0.15);
+    c.line((355., 56.), (355., 66.), c.px, rgb(WHITE), 0.15);
     for (offset, r) in cards().into_iter().enumerate() {
         let i = s.shelf.first + offset;
         let Some(entry) = s.shelf.entries.get(i) else {
@@ -616,6 +717,84 @@ mod tests {
     use crate::{config::Config, core::state::State, shelf_store::Entry};
     use windows::Win32::Foundation::HWND;
     #[test]
+    fn warp_shape_material_and_new_pages() -> Result<()> {
+        use crate::config::{NotchShape, SurfaceMaterial};
+        use crate::core::{
+            state::Share,
+            weather::{City, Weather, WeatherMood},
+        };
+        let mut gpu = Renderer::new(HWND::default(), WIDTH, HEIGHT, 1., true)?;
+        for notch_shape in [NotchShape::Attached, NotchShape::Floating] {
+            for material in [SurfaceMaterial::Obsidian, SurfaceMaterial::LiquidGlass] {
+                let mut state = State::new(
+                    Config {
+                        material,
+                        notch_shape,
+                        ..Config::default()
+                    },
+                    1,
+                );
+                state.sky.city = Some(City::curated(0));
+                state.sky.weather = Some(Weather {
+                    mood: WeatherMood::Rain,
+                    temp: 22,
+                    high: 25,
+                    low: 19,
+                    feels: 24,
+                    offset: 420,
+                    code: 61,
+                });
+                state.update_prayer(2000, 20000 * 1440 + 810);
+                for (i, tab) in [Tab::Shelf, Tab::Weather, Tab::Prayer]
+                    .into_iter()
+                    .enumerate()
+                {
+                    state.open(tab);
+                    state.share = (i == 0).then(|| {
+                        Share::new(
+                            "http://192.0.2.1:51000/t/0123456789abcdef0123456789abcdef".into(),
+                        )
+                    });
+                    let t = 2000 + i as u64 * 2000;
+                    state.step(t, 0);
+                    let f = state.step(t + 850, 0);
+                    let data = gpu.draw(true, |c| {
+                        draw(
+                            c,
+                            &Scene {
+                                frame: &f,
+                                media: &MediaState::default(),
+                                status: &Status {
+                                    clock: "12:00".into(),
+                                    battery: Some(75),
+                                    charging: false,
+                                },
+                                shelf: &Shelf::default(),
+                                tab,
+                                hover: None,
+                                drag: false,
+                            },
+                        )
+                    })?;
+                    let alpha = |x: usize, y: usize| data[(y * WIDTH as usize + x) * 4 + 3];
+                    assert_eq!(
+                        alpha(CX as usize, 1) > 0,
+                        notch_shape == NotchShape::Attached
+                    );
+                    assert_eq!(alpha(0, 0), 0);
+                    assert_eq!(
+                        alpha(205, 109) < 255,
+                        material == SurfaceMaterial::LiquidGlass
+                    );
+                    if tab == Tab::Shelf {
+                        assert_eq!(alpha(80, 80), 255)
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    #[test]
     fn warp_resolves_the_power_edge_kubo_and_sliver() -> Result<()> {
         let mut gpu = Renderer::new(HWND::default(), WIDTH, HEIGHT, 2., true)?;
         let stride = gpu.width as usize;
@@ -640,7 +819,7 @@ mod tests {
         let f = state.step(1600, 0);
         // Sample the centerline, clear of the end caps and corner tangents.
         let at = |data: &[u8], x: usize| -> [u8; 3] {
-            let i = 4 * (62 * stride + 2 * x);
+            let i = 4 * (62 * stride + 2 * (x + 24));
             data[i..i + 3].try_into().unwrap()
         };
         let half = render(&f, 50)?;
@@ -662,7 +841,7 @@ mod tests {
         for n in [0, 8, 20, 50, 85, 100] {
             let image = render(&f, n)?;
             for y in 0..57 {
-                let from = (y * stride + 320) * 4;
+                let from = (y * stride + 368) * 4;
                 assert!(
                     image[from..from + 960] == half[from..from + 960],
                     "percentage text leaked at {n}"
@@ -671,13 +850,13 @@ mod tests {
         }
         for x in [292, 587] {
             assert!(
-                full[4 * (51 * stride + x) + 1] > 150,
+                full[4 * (51 * stride + x + 48) + 1] > 150,
                 "corner at {x} is unfilled"
             );
         }
         for x in [284, 595] {
             assert!(
-                full[4 * (39 * stride + x) + 1] < 130,
+                full[4 * (39 * stride + x + 48) + 1] < 130,
                 "bevel tip should fade"
             );
         }
@@ -692,7 +871,7 @@ mod tests {
             let shimmer = render(&moving, 100)?;
             for xs in [286..305, 575..594] {
                 assert!(xs.into_iter().any(|x| (41..60).any(|y| {
-                    let i = 4 * (y * stride + x);
+                    let i = 4 * (y * stride + x + 48);
                     shimmer[i + 2] > 130 && full[i + 1] > 150
                 })));
             }

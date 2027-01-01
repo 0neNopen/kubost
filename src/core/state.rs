@@ -24,7 +24,54 @@ pub enum Tab {
     #[default]
     Shelf,
     Music,
+    Weather,
+    Prayer,
 }
+impl Tab {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Shelf => "Shelf",
+            Self::Music => "Music",
+            Self::Weather => "Weather",
+            Self::Prayer => "Prayer",
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Share {
+    pub matrix: Option<std::sync::Arc<super::qr::Qr>>,
+    pub url: String,
+    pub seconds: u64,
+    pub count: usize,
+}
+impl Share {
+    pub fn new(url: String) -> Self {
+        Self {
+            matrix: super::qr::Qr::encode(url.as_bytes()).map(std::sync::Arc::new),
+            url,
+            seconds: 300,
+            count: 0,
+        }
+    }
+}
+#[derive(Default, Clone, Debug, PartialEq)]
+pub struct Sky {
+    pub offset: Option<i32>,
+    pub city: Option<super::weather::City>,
+    pub weather: Option<super::weather::Weather>,
+    pub prayer: Option<super::prayer::Prayer>,
+}
+pub fn tabs(weather: bool, prayer: bool) -> impl Iterator<Item = Tab> {
+    [
+        Some(Tab::Shelf),
+        Some(Tab::Music),
+        weather.then_some(Tab::Weather),
+        prayer.then_some(Tab::Prayer),
+    ]
+    .into_iter()
+    .flatten()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Boot,
@@ -38,6 +85,20 @@ pub enum Mode {
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct Frame {
+    pub floating: f32,
+    pub top: f32,
+    pub glass: bool,
+    pub glint: Option<f32>,
+    pub lean: f32,
+    pub ripple: Option<(f32, f32)>,
+    pub weather_tab: bool,
+    pub prayer_tab: bool,
+    pub sky: Sky,
+    pub atmosphere: f32,
+    pub orb: f32,
+    pub reminder: bool,
+    pub arrival: Option<String>,
+    pub share: Option<Share>,
     pub w: f32,
     pub h: f32,
     pub slide: f32,
@@ -101,6 +162,15 @@ pub struct State {
     pub window_state: PrimaryWindowState,
     pub lyrics: Sync,
     pub night: bool,
+    pub sky: Sky,
+    pub share: Option<Share>,
+    pub pointer_x: f32,
+    last_prayer: Option<i64>,
+    arrival: Option<(u64, String)>,
+    float: Spring,
+    lean: Spring,
+    drop_x: f32,
+    orb: Spring,
     slim: Spring,
     strip: Spring,
     band: Spring,
@@ -144,6 +214,17 @@ impl State {
             window_state: PrimaryWindowState::Normal,
             lyrics: Sync::default(),
             night: false,
+            sky: Sky::default(),
+            share: None,
+            pointer_x: 0.,
+            arrival: None,
+            last_prayer: None,
+            float: Spring::new(flag(
+                config.notch_shape == crate::config::NotchShape::Floating,
+            )),
+            lean: zero,
+            drop_x: 0.,
+            orb: zero,
             slim: zero,
             strip: zero,
             band: zero,
@@ -172,6 +253,52 @@ impl State {
             config,
         }
     }
+    pub fn update_prayer(&mut self, now: u64, utc: i64) {
+        use super::prayer::{hhmm, Prayer, NAMES};
+        self.sky.prayer = self
+            .sky
+            .city
+            .as_ref()
+            .filter(|_| self.config.prayer_enabled)
+            .and_then(|c| {
+                let offset = self
+                    .sky
+                    .offset
+                    .or_else(|| self.sky.weather.map(|w| w.offset))
+                    .unwrap_or_else(|| c.offset());
+                let local = utc + offset as i64;
+                Prayer::at(
+                    local.div_euclid(1440),
+                    local.rem_euclid(1440) as i32,
+                    c.lat,
+                    c.lon,
+                    offset,
+                    self.config.prayer_method,
+                )
+            });
+        if let Some(p) = &self.sky.prayer {
+            if let Some(i) = p.arrival {
+                if self.last_prayer != Some(utc) {
+                    self.last_prayer = Some(utc);
+                    self.arrival =
+                        Some((now + 15000, format!("{} · {}", NAMES[i], hhmm(p.today[i]))));
+                }
+            }
+        } else {
+            self.arrival = None
+        }
+        self.next = 0;
+    }
+    pub fn cycle(&mut self, direction: i32) {
+        let list: Vec<_> = tabs(self.config.weather_enabled, self.config.prayer_enabled).collect();
+        let index = list.iter().position(|t| *t == self.tab).unwrap_or(0);
+        self.open(list[(index as i32 + direction).rem_euclid(list.len() as i32) as usize])
+    }
+    pub fn received(&mut self, now: u64) {
+        self.drop_at = Some(now);
+        self.drop_x = 0.;
+        self.next = 0;
+    }
     pub fn playback(&mut self, now: u64, playing: bool) {
         if self.playing && !playing {
             self.hold = now + 3000;
@@ -194,7 +321,7 @@ impl State {
     pub fn leave(&mut self, now: u64) {
         self.hover = false;
         self.dwell = NEVER;
-        if self.expanded && !self.dragging {
+        if self.expanded && !self.dragging && self.share.is_none() {
             self.leave = now + 330
         }
     }
@@ -204,6 +331,9 @@ impl State {
         self.expanded = true;
         self.dwell = NEVER;
         self.leave = NEVER;
+    }
+    pub fn is_open(&self) -> bool {
+        self.expanded
     }
     pub fn close(&mut self) {
         self.drop_at = None;
@@ -225,6 +355,7 @@ impl State {
     pub fn dropped(&mut self, now: u64) {
         self.drag(false, now);
         self.drop_at = Some(now);
+        self.drop_x = self.pointer_x;
         self.leave = now + 750;
     }
     pub fn new_track(&mut self, now: u64) {
@@ -244,6 +375,9 @@ impl State {
             self.open(if self.playing { Tab::Music } else { self.tab })
         } else if now >= self.leave {
             self.close()
+        }
+        if !tabs(self.config.weather_enabled, self.config.prayer_enabled).any(|t| t == self.tab) {
+            self.tab = Tab::Shelf;
         }
         let slim = self.window_state == PrimaryWindowState::Maximized
             && self.config.shrink_on_maximized
@@ -384,6 +518,81 @@ impl State {
                 due = due.min(now + 7200 - phase)
             }
         }
+        let floating = self.float.drive(
+            flag(self.config.notch_shape == crate::config::NotchShape::Floating),
+            now,
+            320,
+            &mut due,
+        );
+        let top = floating * (7. - 3. * slim);
+        let lean = self.lean.drive(
+            if self.dragging {
+                (self.pointer_x / 40.).clamp(-4., 4.)
+            } else {
+                0.
+            },
+            now,
+            190,
+            &mut due,
+        );
+        let ripple = self
+            .drop_at
+            .filter(|_| mode == Mode::Expanded(Tab::Shelf))
+            .and_then(|t| {
+                let dt = now.saturating_sub(t);
+                (dt < 480).then_some((self.drop_x, dt as f32 / 480.))
+            });
+        let mut atmosphere = 0.;
+        let sky_panel = mode == Mode::Expanded(Tab::Weather);
+        if self.sky.weather.is_some()
+            && self.config.weather_enabled
+            && self.config.weather_effects
+            && (sky_panel
+                || (matches!(mode, Mode::Idle | Mode::Active)
+                    && self.window_state == PrimaryWindowState::Normal))
+        {
+            let interval = if sky_panel { 10500 } else { 14200 };
+            let phase = now % interval;
+            let span = if sky_panel { 1600 } else { 1080 };
+            if phase < span {
+                atmosphere = phase as f32 / span as f32;
+                due = due.min(now + 16)
+            } else {
+                due = due.min(now + interval - phase)
+            }
+        }
+        let orb = if mode == Mode::Expanded(Tab::Prayer) {
+            self.orb.drive(
+                self.sky.prayer.as_ref().map_or(0., |p| p.orb),
+                now,
+                680,
+                &mut due,
+            )
+        } else {
+            self.orb = Spring::new(0.);
+            0.
+        };
+        let reminder = self.config.prayer_enabled
+            && self.sky.prayer.as_ref().is_some_and(|p| {
+                p.remaining > 0 && p.remaining <= self.config.prayer_reminder_mins as i32
+            });
+        self.arrival = self
+            .arrival
+            .take()
+            .filter(|(end, _)| *end > now && self.config.prayer_enabled);
+        let arrival = self
+            .arrival
+            .as_ref()
+            .filter(|_| {
+                matches!(
+                    mode,
+                    Mode::Active | Mode::Idle | Mode::DeepIdle | Mode::Media
+                )
+            })
+            .map(|(end, label)| {
+                due = due.min(*end);
+                label.clone()
+            });
         if slide == 1. && mode == Mode::Hidden {
             due = NEVER;
         }
@@ -396,9 +605,9 @@ impl State {
         .at(now, 480);
         let base = 156. + 52. * media + 148. * strip;
         let w = base + (104. + 14. * media - base) * slim;
-        let w = 58. + (w + (416. - w) * panel - 58.) * growth;
-        let compact_h = 32. - 21. * slim;
-        let h = (compact_h + (190. + 34. * band - compact_h) * panel) * growth;
+        let w = 58. + (w + (460. - w) * panel - 58.) * growth;
+        let compact_h = 32. - (21. + floating) * slim;
+        let h = (compact_h + (206. + 18. * band - compact_h) * panel) * growth;
         let sweep = if mode == Mode::Boot && (285..585).contains(&now) {
             (now - 285) as f32 / 300.
         } else {
@@ -417,6 +626,33 @@ impl State {
             [4.; 3]
         };
         Frame {
+            floating,
+            top,
+            glass: self.config.material == crate::config::SurfaceMaterial::LiquidGlass,
+            glint: (self.hover
+                && self.config.material == crate::config::SurfaceMaterial::LiquidGlass)
+                .then_some(self.pointer_x),
+            lean,
+            ripple,
+            weather_tab: self.config.weather_enabled,
+            prayer_tab: self.config.prayer_enabled,
+            sky: Sky {
+                weather: self.sky.weather,
+                city: matches!(mode, Mode::Expanded(Tab::Weather | Tab::Prayer))
+                    .then(|| self.sky.city.clone())
+                    .flatten(),
+                prayer: if mode == Mode::Expanded(Tab::Prayer) {
+                    self.sky.prayer.clone()
+                } else {
+                    None
+                },
+                offset: None,
+            },
+            atmosphere,
+            orb,
+            reminder,
+            arrival,
+            share: self.share.clone(),
             w,
             h,
             slide,
@@ -442,6 +678,63 @@ impl State {
     }
 }
 
+#[cfg(test)]
+mod sky_tests {
+    use super::*;
+    #[test]
+    fn weather_bursts_rest_and_respect_visibility() {
+        use super::super::weather::{Weather, WeatherMood};
+        let mut s = State::new(Default::default(), 1);
+        s.sky.weather = Some(Weather {
+            mood: WeatherMood::Storm,
+            code: 95,
+            temp: 21,
+            feels: 20,
+            high: 25,
+            low: 19,
+            offset: 420,
+        });
+        s.step(1130, 0);
+        let f = s.step(14000, 0);
+        assert_eq!(f.atmosphere, 0.);
+        assert_eq!(s.next, 14200);
+        assert!(s.step(14740, 0).atmosphere > 0.);
+        assert_eq!(s.step(15280, 0), f);
+        s.config.weather_effects = false;
+        assert_eq!(s.step(28900, 0).atmosphere, 0.);
+        s.config.weather_effects = true;
+        s.window_state = PrimaryWindowState::Maximized;
+        assert_eq!(s.step(28900, 0).atmosphere, 0.);
+        s.window_state = PrimaryWindowState::Fullscreen;
+        s.step(29000, 0);
+        s.step(29500, 0);
+        assert_eq!(s.next, NEVER);
+    }
+    #[test]
+    fn optional_navigation_and_arrival_deadlines() {
+        let mut s = State::new(Config::default(), 1);
+        s.cycle(-1);
+        assert_eq!(s.tab, Tab::Prayer);
+        s.config.weather_enabled = false;
+        s.cycle(-1);
+        assert_eq!(s.tab, Tab::Music);
+        s.close();
+        s.sky.city = Some(super::super::weather::City::curated(0));
+        s.update_prayer(0, 1440 * 20000);
+        let t = 1440 * 20000 + s.sky.prayer.as_ref().unwrap().today[1] as i64 - 420;
+        s.update_prayer(2000, t - 10);
+        assert!(s.step(2000, 0).reminder);
+        s.update_prayer(3000, t);
+        assert!(s.step(3000, 0).arrival.unwrap().starts_with("Dzuhur"));
+        s.update_prayer(17000, t);
+        assert!(s.step(18000, 0).arrival.is_none());
+        s.open(Tab::Shelf);
+        s.received(19000);
+        assert!(s.step(19240, 0).ripple.is_some());
+        assert!(s.step(19480, 0).ripple.is_none());
+        assert!(s.step(19600, 0).shelf_pose.is_none());
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -645,7 +938,7 @@ mod tests {
         assert_eq!(s.mode, Mode::Sliver);
         s.step(53120, 0);
         assert_eq!(s.mode, Mode::Expanded(Tab::Music));
-        assert_eq!(s.step(53600, 0).h, 190.);
+        assert_eq!(s.step(53600, 0).h, 206.);
         s.close();
         s.drag(true, 54000);
         assert!(s.step(54100, 0).shelf_pose.unwrap().curious > 0.);
@@ -704,7 +997,7 @@ mod tests {
         assert_eq!(s.step(11000, 0).h, 224.);
         s.config.show_synced_lyrics = false;
         s.step(12000, 0);
-        assert_eq!(s.step(12500, 0).h, 190.);
+        assert_eq!(s.step(12500, 0).h, 206.);
     }
     #[test]
     fn kubo_shares_power_deadlines_and_never_replaces_the_working_clock() {

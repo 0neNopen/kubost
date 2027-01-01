@@ -18,6 +18,17 @@ pub enum TrayCommand {
 }
 #[derive(Debug, Clone, PartialEq)]
 pub enum AppEvent {
+    Transfer {
+        end: std::time::Instant,
+        path: Option<PathBuf>,
+    },
+    Sky {
+        generation: u64,
+        offset: Option<i32>,
+        city: Option<super::weather::City>,
+        weather: Option<super::weather::Weather>,
+    },
+    Cities(String, Vec<super::weather::City>),
     DragEnter,
     DragLeave,
     FilesDropped(Vec<PathBuf>),

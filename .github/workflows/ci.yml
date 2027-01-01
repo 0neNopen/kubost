@@ -14,4 +14,4 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --lib
-      - run: cargo build --release --target-dir target/phase2-release
+      - run: cargo build --release --target-dir target/phase3a-release

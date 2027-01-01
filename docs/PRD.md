@@ -1,8 +1,8 @@
-# Kubost 1.1.0 product requirements · Phase 2
+# Kubost 1.2.0 product requirements · Phase 3A
 
 ## Purpose
 
-Keep time, power, playback and a temporary file shelf within reach on a Windows 11 laptop. The primary display owns one notch, flush with the top bezel. Opening the notch should preserve focus in the application underneath it.
+Keep time, power, playback and a temporary file shelf within reach on a Windows 11 laptop. The primary display owns one attached notch or floating capsule. Opening the notch should preserve focus in the application underneath it.
 
 ## Interaction contract
 
@@ -29,11 +29,27 @@ When the user is still during compact playback, show headphones with a gentle sw
 
 ## Music, lyrics and privacy
 
-Keep the 208 DIP compact music pill while active. With a current timed line, grow to 356 DIP, keep a small clock on the right and animate each text change over 220 ms. Grow expanded Music from 190 to 224 DIP for the current and next lines. Respect seeks and pauses. A missing timeline or missing timed text leaves the standard layout intact.
+Keep the 208 DIP compact music pill while active. With a current timed line, grow to 356 DIP, keep a small clock on the right and animate each text change over 220 ms. Grow expanded Music from 206 to 224 DIP for the current and next lines. Respect seeks and pauses. A missing timeline or missing timed text leaves the standard layout intact.
 
 Revalidate each Windows thumbnail by content. Suppress exact carryover, check again at 500 and 1500 ms, and filter transparent logos and matching Shell icons. Prefer valid local art over any downloaded result. Display a note when no suitable image is available.
 
 The two lookups are independent and use native WinHTTP. Lyrics are opt-in. Online fallback for missing artwork starts enabled. On cache misses, send the filtered artist and title to LRCLIB for lyrics or iTunes Search then Deezer for art. Send duration to LRCLIB when known. Require normalized artist and title agreement and reject duration mismatches over four seconds. Keep the product usable with both switches off. Store at most 250 lyric and 200 art entries, including 24-hour negative results.
+
+## Shape and material
+
+Attached is flush at y = 0. Floating starts 7 DIP down, has fully rounded ends and a light contact shadow. Both support opaque Obsidian by default and translucent Liquid Glass with a pointer reflection and optional compositor blur. Never sample the desktop. On maximization, Floating changes to a 10 DIP capsule at y = 4. Keep the gap and pixels below the sliver outside the input region.
+
+## QR and Shelf motion
+
+Drag pulls the lower edge horizontally up to four units. A drop triggers a decaying 480 ms ripple and smiling Kubo. QR sharing stays open when the pointer leaves to allow scanning. Show the URL, a QR with a four-module quiet zone, mm:ss remaining, completed transfers and Stop. Only selected files or all files when none are selected are available. Share the list as it existed at activation. Do not expose filesystem paths. Incoming files use safe, unique names in the user’s Downloads\\Kubost directory and trigger the same feedback.
+
+Only an explicit QR action opens a TCP listener. A new 128-bit secret gates all routes. Reject unknown URLs with 404. Stop or exit the view to close it. The hard lifetime is five minutes. Limit uploads to 100 MiB per file. Never open an incoming file automatically. Support smartphone browsers without external assets.
+
+## Sky and prayer
+
+Automatic IP lookup can use GeoJS and ipwho.is at six-hour intervals or explicit refresh. Offer fourteen built-in cities and an explicit Open-Meteo search in Manual mode. Use Open-Meteo forecasts for the selected coordinates at 30-minute intervals. Show Celsius temperature, condition, location, apparent temperature and daily range. Use day, night, cloud, fog, precipitation and thunderstorm scenes. Disable ambient compact effects while hidden or maximized.
+
+Compute Subuh, Dzuhur, Ashar, Maghrib and Isya locally. Kemenag RI uses 20° and 18° twilight angles, a single-shadow Ashar and two minutes of precaution after rounding up. Use 18° and 17° for MWL or 15° and 15° for ISNA. Show the next name, time, city, countdown and progress. After Isya use tomorrow’s Subuh. Five labeled milestones follow the sky arch. The optional lead time is 0, 5, 10 or 15 minutes. At arrival display the name and time for 15 seconds in the normal compact view. Keep the sliver free of text.
 
 ## Charge feedback
 
@@ -41,7 +57,7 @@ The Horizon Power Edge is a Beveled Diving Ribbon. Its outer boundary follows th
 
 ## Expanded panel
 
-Shelf and Music are the only tabs. The header places the clock, power ticks and settings beside the tab switcher. Shelf holds at most 64 distinct references, with wheel scrolling and four visible cards.
+Shelf and Music are always available. Weather and Prayer are independently optional. Use the left and right arrows or wheel to cycle in the displayed order, skipping disabled tabs and wrapping at either end. The wheel over a scrollable Shelf row retains file scrolling. The elongated dot marks the current page. The header places the clock, power ticks and settings beside the tab switcher. Shelf holds at most 64 distinct references, with wheel scrolling and four visible cards.
 
 - Click a checkbox or Ctrl+click a card to toggle it. Show the selection count immediately. **Select all** includes offscreen items and changes to **Deselect** when all are checked.
 - A plain click opens an unselected path. A selected card stays selected on a plain click. Right-click reveals the file. Escape clears selection before dismissing the panel.
@@ -52,14 +68,15 @@ Music uses the current Windows system media session. It can display a paused ses
 
 ## Preferences and constraints
 
-The tray and gear open the **Kubost Control Panel**. Its five pages apply changes immediately.
+The tray and gear open the **Kubost Control Panel**. Its six pages apply changes immediately.
 
 - **General** controls sign-in, scale, fullscreen hiding, automatic shrinking and hover delay. Reset restores defaults including sign-in off.
-- **Appearance** previews the real compact shell, motifs and charge contour. Show the exact battery percentage and connection state here. Replay wake, headphones and sleep. Set idle delay and power motion here.
+- **Appearance** offers Attached or Floating and Obsidian or Liquid Glass. It previews the real compact shell, motifs and charge contour. Show the exact battery percentage and connection state here. Replay wake, headphones and sleep. Set idle delay and power motion here.
 - **Music** controls album color, synced lyrics and online cover fallback. It reads the existing track and artist without polling.
 - **Shelf** shows the pinned count and opens the data folder. Clear shelf requires confirmation for any nonempty list. With `persist_shelf = false`, remove the saved list, retain in-memory references until exit and skip subsequent writes. Re-enabling saves the current list.
+- **Sky & Prayer** defaults to Automatic location, enabled weather and effects, enabled prayer, Kemenag RI and a ten-minute warning. Support manual offline cities and explicit query submission. Weather and Prayer switches govern their tabs.
 - **About** shows the version, technology, optional online services and MIT license, and opens the local configuration file.
 
 Both Control Panel confirmations expire after 3.5 seconds. Defaults enable persistence, power animations, `shrink_on_maximized` and `online_album_art`. `show_synced_lyrics` defaults to false. Config and shelf writes replace local files atomically. The tray also offers visibility, Shelf, sign-in, fullscreen hiding, reload and Exit.
 
-Keep the UI native, support offline operation and leave desktop-wide preferences unchanged. The steady-state budget targets less than 15 MiB resident for active and resting compact views, no presentations between expressions and zero measured CPU time over quiet five-second idle and fullscreen-hidden windows. Report observations with the test environment and sampling scope.
+Keep the UI native, support offline operation and leave desktop-wide preferences unchanged. The steady-state budget targets less than 16 MiB resident for active and resting compact views, no presentations between expressions and zero measured CPU time over quiet five-second idle and fullscreen-hidden windows. Report observations with the test environment and sampling scope.

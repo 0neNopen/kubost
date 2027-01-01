@@ -1,7 +1,7 @@
 # Run from the repository root after building the release probe example.
-param([string]$OutputDirectory = (Join-Path ([IO.Path]::GetTempPath()) ("Kubost-" + [guid]::NewGuid().ToString("N"))))
+param([string]$OutputDirectory = (Join-Path ([IO.Path]::GetTempPath()) ("Kubost-" + [guid]::NewGuid().ToString("N"))), [switch]$CapturesOnly)
 $ErrorActionPreference = 'Stop'
-$exe = (Resolve-Path 'target/phase2-release/release/examples/probe.exe').Path
+$exe = (Resolve-Path 'target/phase3a-release/release/examples/probe.exe').Path
 if (!(Test-Path -LiteralPath $OutputDirectory)) { New-Item -ItemType Directory -Path $OutputDirectory | Out-Null }
 $OutputDirectory = (Resolve-Path -LiteralPath $OutputDirectory).Path
 if ($OutputDirectory.StartsWith((Get-Location).Path + '\',[StringComparison]::OrdinalIgnoreCase)) { throw 'Choose a new temporary directory outside the repository.' }
@@ -16,6 +16,10 @@ foreach ($file in (Get-ChildItem -LiteralPath $OutputDirectory -Filter '*.bmp' -
     Remove-Item -LiteralPath $file.FullName
 }
 "Captured native surfaces in $OutputDirectory"
+foreach ($required in 'floating-sliver','floating-glass-white','attached-glass-dark','qr-transfer','ripple','weather-rain','weather-day','weather-night','kubo-umbrella','kubo-sunglasses','prayer-night','prayer-noon','sky-auto','sky-manual') {
+    if (!(Test-Path -LiteralPath (Join-Path $OutputDirectory "$required.png"))) { throw "Missing $required" }
+}
+if ($CapturesOnly) { return }
 if (-not ('KubostResidentPages' -as [type])) {
 Add-Type -TypeDefinition @"
 using System;
@@ -54,7 +58,7 @@ try {
         } else { $line }
     }
     $probe.WaitForExit()
-    foreach ($required in 'Active','Idle','DeepSleep','Sliver','StaticLyrics','ExpandedLyrics','Hidden','SettledAfterClose') {
+    foreach ($required in 'Active','Idle','DeepSleep','Sliver','FloatingSliver','StaticLyrics','ExpandedLyrics','Hidden','SettledAfterClose') {
         if ($samples -notcontains $required) { throw "Missing measurement $required" }
     }
     if ($probe.ExitCode -ne 0) { throw "Live probe exited $($probe.ExitCode)" }
