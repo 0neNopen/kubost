@@ -1,4 +1,4 @@
-# Design system
+# Kubost 1.1.0 design system
 
 ## Surface and spacing
 
@@ -7,7 +7,10 @@ All dimensions below are device-independent pixels. Multiply Windows DPI by the 
 | Surface | Size | Contents |
 | --- | --- | --- |
 | Utility and companion | 156 × 32 | Center the clock or motif. Keep numerical charge off the notch. |
-| Compact media | 208 × 32 | 20 × 20 cover, three 2.7-wide bars and quiet space between. |
+| Stealth Bezel Sliver | 104 × 11 or 118 × 11 during playback | Charge ribbon only. Playback adds a subtle wash and three centered pulses 2–4 high. |
+| Compact media | 208 × 32 | 20 × 20 cover, tinted clock or Kubo, and three 2.7-wide bars. |
+| Compact lyrics | 356 × 32 | Cover, a single ellipsized line, 12-unit clock and equalizer. |
+| Expanded Music with lyrics | 416 × 224 | Add two lyric rows between controls and the shifted timeline. |
 | Expanded | 416 × 190 | Two segments on the left, utility and a vector gear on the right. |
 | Shelf | Four 89 × 92 cards, gaps of 8 | Put the checkbox at top left and × at top right. Keep filename and size on separate lines. |
 | Music | 64 × 64 cover with radius 12 | One title, one artist, three controls and a 3-high timeline. |
@@ -30,21 +33,24 @@ Hide power details if Windows supplies no battery reading. Five 2.2 × 9 rounded
 | Discharging at 11–19% | Amber `#FF9F0A`. Two beats in 600 ms every eight seconds. |
 | Discharging at 0–10% | Coral `#FF453A`. Two beats in 600 ms every 4.5 seconds. |
 
-Lift the color of the short ribbon during each heartbeat. With `power_animations` off, keep the static reading and warning posture. Compact media takes over the lip while playing and during the pause grace period.
+Lift the color of the short ribbon during each heartbeat. With `power_animations` off, keep the static reading and warning posture. Keep this geometry and the power effects during compact media. Use a 1.9 DIP core on the sliver. Bound its ears by 42% of height. Cap its lower radius by the remaining height with a four-unit floor. Draw no text, art or Kubo in the sliver. The native region ends at the same lower edge.
 
-## Artwork
+## Lyrics and artwork
+
+Blend 18% of the calibrated accent into the working music clock and 15% into compact text, proportional to the wash. Set the compact line in a 194-wide box. Keep the right clock and equalizer outside it. Expanded rows start at y = 139 and 159. Move the progress track to y = 182 when the band is open. Slide and fade over 220 ms within each clipped row. Freeze bars and progress between timed lines. A missing cover uses the vector note after local byte checks, app-icon filtering and optional online fallback.
 
 Cluster sufficiently opaque, chromatic cover pixels by quantized RGB. Use the most populated bin and bound its channel spread and linearized relative luminance. A single tint drives bars, progress, cover stroke, lower lip and a radial wash with peak opacity 15.5%. Neutral artwork, disabled color or inactive playback returns the tint to neutral. Track changes interpolate over 480 ms.
 
 ## Brand and motion
 
-**Kubo** is the face of Kubost and the character in Prism. Frame the isometric cube in a dark bezel shield for the SVG, seven app icon sizes and Control Panel marks. Preserve the central ridge, luminous crown and symmetrical visor pair. Use solid monochrome faces with transparent cutouts in the adaptive tray glyph. Check both light and dark backgrounds at 16 and 20 pixels.
+**Kubo** is the face of Kubost and the only companion. Frame the isometric cube in a dark bezel shield for the SVG, seven app icon sizes and Control Panel marks. Preserve the central ridge, luminous crown and symmetrical visor pair. Use solid monochrome faces with transparent cutouts in the adaptive tray glyph. Check both light and dark backgrounds at 16 and 20 pixels.
 
 Start at 45° yaw and about 35.26° pitch. Project each capsule onto its wall, fading it as that face turns away. Keep the resting crown warm ivory. During an emerald sweep, arch both visors upward, lift the cube and light the crown. A warning warms the crown amber or coral and adds forward pitch and half-closed lids. Sleep lowers the center by 1.6, compresses the height by 12% and dims the crown. Leave both walls visible and the closed visors level.
 
 - At launch, unfold from a fine line, hop about 2, blink twice and look 18° each way. Settle into utility by 1.35 seconds.
-- After 4.5–8.5 seconds at rest, Prism glances 16° with a blink, hops through a magnetic 90° turn or blinks twice with a crown shimmer. Each lasts 320–500 ms. After 180 seconds of stillness, leave 9–13 seconds between 480 ms breaths.
-- Orbit swaps two satellites around a central orb. Silk sends one crest along a 1.5-wide thread. Both take 320–480 ms after 4.5–8.5 seconds at rest. Minimal keeps the utility display.
+- After 4.5–8.5 seconds at rest, Kubo glances 16° with a blink, hops through a magnetic 90° turn blinks twice or stretches. Each lasts 320–500 ms. After 180 seconds of stillness, leave 9–13 seconds between 840 ms breaths and three diagonal sleep glyphs.
+- A projected headband connects beveled earcups at the two outermost cube columns. Carry the artwork tint into the rings and crown. Use a gentle sway and a single 220 ms nod on a new track. At night blend 22% warm cream into the neutral resting crown.
+- A drag places Kubo between the tabs and header utility with a sapphire crown and wider visors. A successful drop triggers a 560 ms smiling hop.
 
 ## Shelf selection
 
@@ -54,9 +60,9 @@ Sapphire `#0A84FF` identifies the drop zone and selection. Selected cards use a 
 
 Use `#09090C` for the sidebar, `#0D0D10` for the pane and `#131318` for grouped cards with a one-pixel white border at 7% opacity. Pair 16-unit vector icons with text and a muted selected capsule. All pages share the cube mark and version.
 
-- General groups startup, scale, fullscreen, `hover_delay_ms` (80, 120 or 220) and a guarded reset.
-- Appearance places a replayable miniature bezel above the style, delay and power switches. The live status row is the only battery percentage label.
-- Music pairs the color switch with the current track, artist and metadata-filter caption.
+- General groups startup, scale, fullscreen, `shrink_on_maximized`, `hover_delay_ms` (80, 120 or 220) and a guarded reset.
+- Appearance places a replayable miniature bezel above the delay and power controls. Cycle wake, listening and sleep on replay. The live status row is the only battery percentage label.
+- Music groups dynamic color, opt-in `show_synced_lyrics` and default-on `online_album_art`. Include the provider disclosure and session card.
 - Shelf presents `persist_shelf`, the count, guarded clear and a folder shortcut.
 - About enlarges the cube above the version, technology, license and file shortcut.
 

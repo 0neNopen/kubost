@@ -1,15 +1,12 @@
 use super::{
-    layout::{rect, CX},
+    layout::CX,
     renderer::{rgb, to, Canvas, WHITE},
 };
-use crate::{
-    config::IdleStyle,
-    core::{
-        color::{mix, Rgb},
-        motif::{smooth, Pose},
-        power::Tone,
-        state::Frame,
-    },
+use crate::core::{
+    color::{mix, Rgb},
+    motif::{smooth, Pose},
+    power::Tone,
+    state::Frame,
 };
 use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_4};
 use windows::core::Result;
@@ -28,7 +25,7 @@ fn project(center: Point, r: f32, pose: Pose, sleep: f32) -> [Corner; 4] {
     let (yaw_s, yaw_c) = (FRAC_PI_4 + pose.turn + pose.glance).sin_cos();
     let (pitch_s, pitch_c) = (0.61548 + pose.tilt).sin_cos();
     let k = r * FRAC_1_SQRT_2;
-    let squash = pose.unfold * (1. - 0.12 * sleep + 0.042 * pose.breath);
+    let squash = pose.unfold * (1. - 0.12 * sleep + 0.042 * pose.breath + 0.09 * pose.stretch);
     let height = k * pitch_c * squash;
     let y = center.1 - pose.hop + 1.6 * sleep - 0.38 * pose.breath;
     [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)].map(|(x, z)| {
@@ -64,7 +61,7 @@ impl Wall {
     fn visor(self, pose: Pose) -> [Point; 34] {
         let happy = pose.happy;
         let close = (pose.blink + happy).clamp(0., 1.);
-        let w = 0.125 + 0.108 * close + 0.045 * happy;
+        let w = 0.125 + pose.curious * 0.075 + 0.108 * close + 0.045 * happy;
         let h = 0.214 - 0.153 * close + 0.009 * happy - 0.035 * pose.blink * (1. - pose.blink) * 4.;
         let cap = w.min(h);
         // Counter the projected wall slope as lids close. A sleeping visor
@@ -90,9 +87,21 @@ fn crown_color(tone: Tone, p: Pose) -> Rgb {
         Tone::Emerald => p.happy * 0.93,
         Tone::Amber | Tone::Coral => 0.68,
     };
-    mix(rgb(WHITE), rgb(tone.color()), tint)
+    let mut crown = mix(rgb(WHITE), rgb(tone.color()), tint);
+    if p.night && tone == Tone::Silver {
+        crown = mix(crown, rgb(0xffc984), 0.22)
+    }
+    mix(crown, rgb(0x0a84ff), p.curious)
 }
-pub fn prism(c: &Canvas, center: Point, r: f32, pose: Pose, sleep: f32, tone: Tone) -> Result<()> {
+pub fn kubo(
+    c: &Canvas,
+    center: Point,
+    r: f32,
+    pose: Pose,
+    sleep: f32,
+    tone: Tone,
+    accent: Rgb,
+) -> Result<()> {
     let width = (r * 0.115).max(1.);
     let ink = rgb(WHITE);
     if pose.unfold < 0.02 {
@@ -112,7 +121,11 @@ pub fn prism(c: &Canvas, center: Point, r: f32, pose: Pose, sleep: f32, tone: To
             to(p, pt)
         }
     })?;
-    let light = crown_color(tone, pose);
+    let light = mix(
+        crown_color(tone, pose),
+        accent,
+        pose.headphones * (0.33 + 0.22 * pose.nod) * (1. - pose.happy),
+    );
     let shimmer =
         (pose.blink * (1. - sleep) * 0.23 + pose.happy * 0.4 + pose.breath * 0.22).min(0.46);
     let dim = 1. - 0.4 * sleep;
@@ -167,63 +180,94 @@ pub fn prism(c: &Canvas, center: Point, r: f32, pose: Pose, sleep: f32, tone: To
         }
     }
     c.stroke(&crown, mix(rgb(0x0e0e11), light, dim), 1., width);
+    if pose.headphones > 0. {
+        headset(c, verts, pose, accent)?;
+    }
+    if pose.dream > 0. {
+        for i in 0..3 {
+            let d = i as f32;
+            let phase = (pose.dream * 1.32 - d * 0.16).clamp(0., 1.);
+            let x = cx + 9. + d * 6. + phase * 3.;
+            let y = center.1 - 5. - d * 2.1 - phase * 3.;
+            let w = 2.4 + 0.8 * d;
+            let z = c.path((x, y), false, |p| {
+                to(p, (x + w, y));
+                to(p, (x, y + w));
+                to(p, (x + w, y + w))
+            })?;
+            c.stroke(
+                &z,
+                ink,
+                (std::f32::consts::PI * phase).sin().max(0.) * 0.9,
+                1.,
+            );
+        }
+    }
     Ok(())
 }
 
-pub fn draw(c: &Canvas, f: &Frame, tone: Tone) -> Result<()> {
-    let y = f.h.min(32.) * 0.46;
-    let ivory = rgb(WHITE);
-    let pose = f.pose;
-    match f.style {
-        IdleStyle::Prism => prism(c, (CX, y), 9.6, pose, f.sleep, tone)?,
-        IdleStyle::Orbit => {
-            let (sin, cos) = pose.orbit.sin_cos();
-            let radius = 16. * pose.unfold;
-            // Elliptic projection. The near satellite grows as the far one recedes.
-            for direction in [-1., 1.] {
-                let depth = direction * sin;
-                let x = CX + direction * radius * cos;
-                let sy = y + depth * 7.2;
-                let r = 2.05 + depth * 0.36;
-                c.fill(
-                    rect(x - r, sy - r, 2. * r, 2. * r),
-                    r,
-                    ivory,
-                    0.82 + 0.17 * depth,
-                );
+// Anchor cups to the two extremal projected columns. Their depth offsets
+// and the arch change with pitch and yaw, even during a nod.
+fn headset(c: &Canvas, verts: [Corner; 4], p: Pose, tint: Rgb) -> Result<()> {
+    let mut ordered = verts;
+    ordered.sort_by(|a, b| a.top.0.total_cmp(&b.top.0));
+    let [left, _, _, right] = ordered;
+    let anchor =
+        |v: Corner, sign: f32| (v.top.0 + 2. * sign, v.top.1 + 0.55 * (v.bottom.1 - v.top.1));
+    let (a, b) = (anchor(left, -1.), anchor(right, 1.));
+    let top = verts.iter().map(|v| v.top.1).fold(f32::MAX, f32::min) - 2.35;
+    let mid = (a.0 + b.0) * 0.5;
+    let band = c.path(a, false, |s| {
+        super::renderer::curve(s, (a.0, top + 3.), (mid - 6., top), (mid, top));
+        super::renderer::curve(s, (mid + 6., top), (b.0, top + 3.), b);
+    })?;
+    c.stroke(&band, mix(rgb(WHITE), tint, 0.28), p.headphones, 1.45);
+    for ((x, y), sign, v) in [(a, -1., left), (b, 1., right)] {
+        let w = 2.1 + 0.5 * v.depth;
+        let h = (v.bottom.1 - v.top.1) * 0.38;
+        let shape = c.path((x - w, y - h + 1.), true, |sink| {
+            for (dx, dy) in [
+                (-w + 1., -h),
+                (w - 1., -h),
+                (w, -h + 1.),
+                (w, h - 1.),
+                (w - 1., h),
+                (-w + 1., h),
+                (-w, h - 1.),
+            ] {
+                to(sink, (x + dx, y + dy - sign * dx * 0.18))
             }
-            let r = 3.65 + 0.36 * sin.abs();
-            c.fill(rect(CX - r, y - r, r * 2., r * 2.), r, ivory, 1.);
-            c.fill(
-                rect(CX - 1.6, y - 2.35, 1.7, 1.1),
-                0.55,
-                rgb(0xffffff),
-                0.85,
-            );
-        }
-        IdleStyle::Silk => {
-            let half = 10. + 26. * pose.unfold;
-            if let Some(progress) = pose.wave {
-                let wave = |x: f32| {
-                    y - 7.2
-                        / ((x + half + 19. - progress * (2. * half + 38.)) / 5.4)
-                            .cosh()
-                            .powi(2)
-                };
-                let path = c.path((CX - half, wave(-half)), false, |p| {
-                    for i in 1..=96 {
-                        let x = half * (i as f32 / 48. - 1.);
-                        to(p, (CX + x, wave(x)));
-                    }
-                })?;
-                c.stroke(&path, ivory, 0.93, 1.5);
-            } else {
-                c.line((CX - half, y), (CX + half, y), 1.5, ivory, 0.93);
-            }
-        }
-        IdleStyle::Minimal => {}
+        })?;
+        c.horizontal_fill(
+            &shape,
+            x - w,
+            x + w,
+            &[
+                (0., rgb(0x24242a), p.headphones),
+                (0.5, rgb(0x44454b), p.headphones),
+                (1., rgb(0x111116), p.headphones),
+            ],
+        )?;
+        c.stroke(
+            &shape,
+            mix(tint, rgb(WHITE), 0.24 + 0.65 * p.nod),
+            p.headphones,
+            1.15 + p.nod * 0.45,
+        );
     }
     Ok(())
+}
+pub fn draw(c: &Canvas, f: &Frame, tone: Tone) -> Result<()> {
+    let phones = f.pose.headphones;
+    kubo(
+        c,
+        (CX, f.h.min(32.) * 0.46 + 1.65 * phones),
+        9.6 - 1.45 * phones,
+        f.pose,
+        f.sleep,
+        tone,
+        f.tint,
+    )
 }
 
 #[cfg(test)]

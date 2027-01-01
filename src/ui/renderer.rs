@@ -734,6 +734,17 @@ impl Canvas<'_> {
             Ok(())
         }
     }
+    pub fn clipped(&mut self, r: Rect, draw: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
+        unsafe {
+            self.ctx
+                .PushAxisAlignedClip(&bounds(r), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        }
+        let result = draw(self);
+        unsafe {
+            self.ctx.PopAxisAlignedClip();
+        }
+        result
+    }
     pub fn text(
         &mut self,
         text: &str,

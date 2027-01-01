@@ -1,4 +1,4 @@
-# Implementation and validation
+# Kubost 1.1.0 implementation and validation
 
 ## Delivery sequence
 
@@ -12,20 +12,27 @@
 ## Acceptance checks
 
 - Verify the Beveled Diving Ribbon on the Horizon Power Edge at 0, 8, 18, 20, 50, 60, 85 and 100 percent. Test both joins, signed symmetry, 79.2° bounds, shell containment and a monotonic taper from 2.2 DIP to zero. Inspect the opacity fade on both curved tips. Compare rendered clock pixels between levels to catch any battery label on the notch.
-- Check Kubo’s startup, three gestures and sleep against deterministic timestamps. Rotate through 360° to test the wall mapping, foreshortening, quarter-turn symmetry and visor culling at 0.15. Check warning lids, charging smiles, crown color and sleep lines. Verify that the power expression adds no deadline.
+- Check Kubo’s startup, four gestures and sleep against deterministic timestamps. Rotate through 360° to test the wall mapping, foreshortening, quarter-turn symmetry and visor culling at 0.15. Check warning lids, charging smiles, crown color and sleep lines. Verify that the power expression adds no deadline.
 - Round-trip `hover_delay_ms`, `power_animations` and `persist_shelf` with temporary files. Check the retired percentage key, invalid delays, disabled motion and switching storage in both directions.
-- Test all five Control Panel pages with WARP. Check that every target is disjoint, each preview changes on selection, the two confirmations are independent and deadlines stop at rest.
+- Test all five Control Panel pages with WARP. Check that every target is disjoint, each preview changes on replay, the two confirmations are independent and deadlines stop at rest.
+
+## Phase 2 checks
+
+- Classify decorated maximization, top-center coverage behind a floating window, shell classes, hidden and cloaked windows, secondary displays and fullscreen. Verify the Stealth Bezel Sliver’s native polygon at several scales and bloom on hover, click or drag.
+- Check Kubo’s projected headset, nod, sleep letters, low-power moods and drag response. Check the removed style setting loads without resetting unrelated preferences.
+- Verify compact and expanded timed lines at rest and during the 220 ms transition. WARP compares pixels outside lyric rows and layout tests check disjoint rectangles. Keep the 1.9 DIP sliver and 2.2 DIP regular ribbon visible in music.
+- Use synthetic LRC, JSON replies, WIC pixels, byte hashes, cache entries and injected timelines. Exercise 404 fallback, 429 backoff, stale retries, icon rejection, generation invalidation, matching and cache expiry. Never call a provider or inspect a real player in tests or the probe. The production worker uses native WinHTTP with no additional crate. Synced lyrics require opt-in. Art fallback starts enabled.
 
 ## Brand assets
 
-Run `cargo run --offline --release --example brand --target-dir target/phase1-release` after changing Kubo’s icon geometry. Keep the SVG shield and Control Panel emblems in sync. Compare the paired visors across all seven sizes and check the 16 and 20 px tray cutouts at actual size. Rebuild the release executable and inspect resource group 101 and its referenced icon payloads. Verify light and dark tray contrast.
+Run `cargo run --offline --release --example brand --target-dir target/phase2-release` after changing Kubo’s icon geometry. Keep the SVG shield and Control Panel emblems in sync. Compare the paired visors across all seven sizes and check the 16 and 20 px tray cutouts at actual size. Rebuild the release executable and inspect resource group 101 and its referenced icon payloads. Verify light and dark tray contrast.
 
 ## Isolated probe
 
 From the repository root in PowerShell, run the following after the normal release build.
 
 ```powershell
-cargo build --offline --release --example probe --target-dir target/phase1-release
+cargo build --offline --release --example probe --target-dir target/phase2-release
 .\tools\verify.ps1
 ```
 
@@ -35,17 +42,20 @@ The script prints a temporary output directory. The capture process creates synt
 | --- | --- |
 | 01–05 | Boot line, unfolding cube, blink, hop, glance, centered clock and 60% ribbon |
 | 06–13 | Surge, full shimmer and rest, 20% boundary and both warnings at peak and rest |
-| 14–21 | Prism, Orbit and Silk at rest and in motion, tinted warnings |
+| 14–21 | Kubo at rest and in warning states |
 | kubo-* | Rest, glance, blink, turn, double blink, charging, full, low, critical and sleep |
-| detail-* | Both diving tips at 8%, 18%, 60% and 100%, sweep around the corners and all ten Kubo poses |
+| detail-* | Both diving tips at 8%, 18%, 60% and 100%, sweep around the corners and Kubo, headset and sliver views |
 | 23–27 | Media lip, album tint, timeline, missing art, missing session and empty Shelf |
 | 28–32 | Select all, partial and full selection, confirmation, separated corner controls and drop highlight |
 | 33–35 | Precision Micro-Ticks with no battery percentage text |
 | 36–40 | General, Appearance with Kubo, Music, Shelf and About with the unified mark |
-| 41–43 | Additional Orbit, Silk and Minimal preview states |
+| 41–43 | Wake, listening and sleep preview states |
+| sliver-* | Full, 60%, critical and playing |
+| phones-* | Headphones and track-change nod |
+| lyrics-* | Active compact line, transition and expanded two-line layout |
 | tray-* | Light and dark tray marks at 16, 20 and 32 px |
 
-A fresh process creates a noninteractive offscreen window with the production ribbon, OLE target, icon worker, device, timer and message pump. It reads the idle API but substitutes deterministic ages for the state transitions. A fixed seed leaves enough rest for five-second samples of Active, charging, full, low, Prism, Orbit, Silk, Kubo asleep and hidden states. The critical state has a three-second sample to fit between its 4.5-second warning deadlines. Fullscreen is simulated by setting the state input. The process does not install a tray icon, access sign-in settings, inspect live sessions or load roaming data.
+A fresh process creates a noninteractive offscreen window with the production ribbon, OLE target, icon worker, device, timer and message pump. It reads the idle API but substitutes deterministic ages for the state transitions. A fixed seed leaves enough rest for five-second samples of Active, charging, full, low, idle Kubo, deep sleep, maximized sliver, static compact and expanded lyrics and fullscreen-hidden states. For the static lyric sample, include synthetic album art, open a session, let the normal working-set trim occur and render another line before starting the measurement. The critical state has a three-second sample to fit between its 4.5-second warning deadlines. Fullscreen is simulated by setting the state input. The process does not install a tray icon, access sign-in settings, inspect live sessions or load roaming data.
 
 The harness reports process CPU deltas from GetProcessTimes, presentation and message counts, working set and private resident pages via QueryWorkingSet. It checks for browser runtime child processes scoped to the probe PID. DXGI reports process-local and non-local video memory during 50 expand/collapse cycles with four selected cards and changing album art. The harness checks the image count on every cycle and after clearing. Four target rebuilds exercise scale changes. Five Control Panel lifetimes exercise all pages on native targets. Verify the target count returns to baseline and each window is destroyed. Measure five seconds soon after closing, let the 30-second working-set cooldown elapse on the live message pump, then measure five more seconds after returning to active utility. Report both working sets. The probe exits by itself, releasing its windows, COM objects and threads.
 
@@ -53,7 +63,7 @@ Interpret CPU zero at the operating system counter’s resolution. A single sche
 
 ### Extended GPU check
 
-Run `.\target\phase1-release\release\examples\probe.exe --gpu` for a longer stress pass. It omits the quiet samples and Control Panel teardown check, cycles the populated panel 120 times, discards all images, then samples DXGI again after six seconds on the same device. This separates application cache counts from driver-reported allocations.
+Run `.\target\phase2-release\release\examples\probe.exe --gpu` for a longer stress pass. It omits the quiet samples and Control Panel teardown check, cycles the populated panel 120 times, discards all images, then samples DXGI again after six seconds on the same device. This separates application cache counts from driver-reported allocations.
 
 ## Integration review
 

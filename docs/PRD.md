@@ -1,4 +1,4 @@
-# Kubost 1.0.0 product requirements
+# Kubost 1.1.0 product requirements · Phase 2
 
 ## Purpose
 
@@ -8,23 +8,32 @@ Keep time, power, playback and a temporary file shelf within reach on a Windows 
 
 | Situation | Expected result |
 | --- | --- |
-| Launch | Grow from the bezel and sweep the lip. In Prism, Kubo unfolds from a line, hops, blinks twice, looks both ways and yields to the clock by about 1.35 seconds. Stay in the motif if already idle. |
+| Launch | Grow from the bezel and sweep the lip. Kubo unfolds from a line, hops, blinks twice, looks both ways and yields to the clock by about 1.35 seconds. Stay with Kubo if already idle. |
 | User input, collapsed | Center the 24-hour clock above the curved Horizon Power Edge. Omit percentage text from compact and expanded views. Hide power details if Windows reports no battery. |
-| Still for the configured delay | Show Prism, Orbit or Silk only while collapsed with playback inactive. Minimal keeps the clock and gauge. |
-| Still for 180 seconds with Prism | Kubo settles lower with a dim crown, two closed visors and an occasional breath. Check input age every 250 ms during rest. |
+| Still for the configured delay | Show Kubo while collapsed. Music adds headphones unless an active lyric takes the center. The sliver suppresses both. |
+| Still for 180 seconds without music | Kubo settles lower with a dim crown, two closed visors and an occasional breath with drifting sleep letters. Check input age every 250 ms during rest. |
 | New input | Cross-fade to utility. Direct hover and file drag wake the interaction immediately. |
-| Windows playback starts | Give the lip to the album accent. Show the cover and three bars. Pause settles the bars and releases compact media after three seconds. |
+| Windows playback starts | Keep the charge ribbon. Show the cover, tinted clock and three bars. Pause settles the bars and releases compact media after three seconds. |
 | Hover or click | Apply `hover_delay_ms` of 80, 120 or 220 ms, initially 120. A click opens immediately. Leaving starts a 330 ms grace period. |
 | File drag | Open Shelf, indicate a valid path drop and store path references according to the persistence setting. |
+| Maximized window over the primary top center | With automatic shrinking on, use the Stealth Bezel Sliver. Keep clicks below its 11 DIP edge available to other apps. Hover, click or drag to expand. With shrinking off, compact playback keeps the 208 DIP clock layout and reserves lyrics for expanded Music. |
 | Fullscreen on the primary monitor | With hiding enabled, disable input, slide upward, then hide. Restore when fullscreen ends. |
 
-Manual hiding takes precedence. Fullscreen on a different monitor must leave the notch alone. Hidden windows must not consume pointer events.
+Manual hiding takes precedence. A zoomed window with a caption is maximized even when the taskbar is hidden. Also consider visible maximized windows behind floating windows when they span the top center within 16 pixels of the primary monitor top. Ignore minimized, cloaked, invisible and desktop shell windows. Maintain the underlying state when Kubost takes focus. Fullscreen on a different monitor must leave the notch alone. Hidden windows must not consume pointer events.
 
-## Kubo and the Prism preset
+## Kubo
 
-Kubo is a living isometric cube. Two small visors follow the visible faces as the cube turns. The same silhouette identifies Kubost in the shield logo, Windows icons, adaptive tray glyph, Control Panel header and About. Appearance replays the real character inside the miniature notch.
+The single companion shares its faceted crown, central ridge and paired visors with the shield, ICO, tray and Control Panel. The former style picker has been removed. After 4.5–8.5 seconds at rest, play a 320–500 ms glance and blink, hopping quarter turn, double blink or stretch. Between 23:00 and 04:59 local time warm the resting crown and occasionally combine a stretch with a yawn. After three minutes without music, leave 9–13 seconds between short sleeping breaths.
 
-After 4.5–8.5 seconds at rest, choose a glance with a blink, a hopping quarter turn or a double blink. Finish in 320–500 ms. In deep sleep, leave 9–13 seconds between 480 ms breaths. Return to an exact still pose between gestures. Keep the character off the working clock, compact media and expanded tabs.
+When the user is still during compact playback, show headphones with a gentle sway. A new track while listening triggers a 220 ms nod. Input restores the clock. In Shelf, a drag raises an inquisitive sapphire-crowned Kubo in the header. A drop triggers a short smiling bounce. Keep the header controls and cards clear.
+
+## Music, lyrics and privacy
+
+Keep the 208 DIP compact music pill while active. With a current timed line, grow to 356 DIP, keep a small clock on the right and animate each text change over 220 ms. Grow expanded Music from 190 to 224 DIP for the current and next lines. Respect seeks and pauses. A missing timeline or missing timed text leaves the standard layout intact.
+
+Revalidate each Windows thumbnail by content. Suppress exact carryover, check again at 500 and 1500 ms, and filter transparent logos and matching Shell icons. Prefer valid local art over any downloaded result. Display a note when no suitable image is available.
+
+The two lookups are independent and use native WinHTTP. Lyrics are opt-in. Online fallback for missing artwork starts enabled. On cache misses, send the filtered artist and title to LRCLIB for lyrics or iTunes Search then Deezer for art. Send duration to LRCLIB when known. Require normalized artist and title agreement and reject duration mismatches over four seconds. Keep the product usable with both switches off. Store at most 250 lyric and 200 art entries, including 24-hour negative results.
 
 ## Charge feedback
 
@@ -45,12 +54,12 @@ Music uses the current Windows system media session. It can display a paused ses
 
 The tray and gear open the **Kubost Control Panel**. Its five pages apply changes immediately.
 
-- **General** controls sign-in, scale, fullscreen hiding and hover delay. Reset restores defaults including sign-in off.
-- **Appearance** previews the real compact shell, motifs and charge contour. Show the exact battery percentage and connection state here. Set idle style, idle delay and power motion here.
-- **Music** controls dynamic album color and reads the existing track and artist without polling.
+- **General** controls sign-in, scale, fullscreen hiding, automatic shrinking and hover delay. Reset restores defaults including sign-in off.
+- **Appearance** previews the real compact shell, motifs and charge contour. Show the exact battery percentage and connection state here. Replay wake, headphones and sleep. Set idle delay and power motion here.
+- **Music** controls album color, synced lyrics and online cover fallback. It reads the existing track and artist without polling.
 - **Shelf** shows the pinned count and opens the data folder. Clear shelf requires confirmation for any nonempty list. With `persist_shelf = false`, remove the saved list, retain in-memory references until exit and skip subsequent writes. Re-enabling saves the current list.
-- **About** shows the version, technology, offline operation and MIT license, and opens the local configuration file.
+- **About** shows the version, technology, optional online services and MIT license, and opens the local configuration file.
 
-Both Control Panel confirmations expire after 3.5 seconds. Defaults enable persistence and power animations. Config and shelf writes replace local files atomically. The tray also offers visibility, Shelf, sign-in, fullscreen hiding, reload and Exit.
+Both Control Panel confirmations expire after 3.5 seconds. Defaults enable persistence, power animations, `shrink_on_maximized` and `online_album_art`. `show_synced_lyrics` defaults to false. Config and shelf writes replace local files atomically. The tray also offers visibility, Shelf, sign-in, fullscreen hiding, reload and Exit.
 
-Keep the UI native, operate offline and leave desktop-wide preferences unchanged. The steady-state budget targets less than 15 MiB resident for active and resting compact views, no presentations between expressions and zero measured CPU time over quiet five-second idle and fullscreen-hidden windows. Report observations with the test environment and sampling scope.
+Keep the UI native, support offline operation and leave desktop-wide preferences unchanged. The steady-state budget targets less than 15 MiB resident for active and resting compact views, no presentations between expressions and zero measured CPU time over quiet five-second idle and fullscreen-hidden windows. Report observations with the test environment and sampling scope.

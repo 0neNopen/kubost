@@ -1,6 +1,6 @@
 //! Monotonic burst timing. Only sampled poses change the rendered frame.
 use super::power::{Effect, Tone};
-use crate::config::IdleStyle;
+
 use std::f32::consts::{FRAC_PI_2, PI};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -13,8 +13,12 @@ pub struct Pose {
     pub hop: f32,
     pub glance: f32,
     pub happy: f32,
-    pub orbit: f32,
-    pub wave: Option<f32>,
+    pub stretch: f32,
+    pub headphones: f32,
+    pub nod: f32,
+    pub night: bool,
+    pub curious: f32,
+    pub dream: f32,
 }
 impl Default for Pose {
     fn default() -> Self {
@@ -27,8 +31,12 @@ impl Default for Pose {
             hop: 0.,
             glance: 0.,
             happy: 0.,
-            orbit: 0.,
-            wave: None,
+            stretch: 0.,
+            headphones: 0.,
+            nod: 0.,
+            night: false,
+            curious: 0.,
+            dream: 0.,
         }
     }
 }
@@ -54,32 +62,21 @@ fn double_blink(t: f32) -> f32 {
 fn bounce(t: f32) -> f32 {
     2. * envelope(t / 0.80) - 0.18 * envelope((t - 0.8) / 0.2)
 }
-pub fn boot(now: u64, style: IdleStyle) -> Pose {
+pub fn boot(now: u64) -> Pose {
     let ms = now as f32;
-    if style == IdleStyle::Prism {
-        return Pose {
-            unfold: smooth((ms - 195.) / 260.),
-            hop: bounce((ms - 455.) / 370.),
-            blink: double_blink((ms - 465.) / 345.),
-            glance: 18_f32.to_radians()
-                * (envelope((ms - 760.) / 178.) - envelope((ms - 939.) / 178.)),
-            tilt: 0.055 * envelope((ms - 760.) / 357.),
-            ..Default::default()
-        };
-    }
-    let mut p = Pose {
-        unfold: smooth((ms - 205.) / 330.),
+    Pose {
+        unfold: smooth((ms - 195.) / 260.),
+        hop: bounce((ms - 455.) / 370.),
+        blink: double_blink((ms - 465.) / 345.),
+        glance: 18_f32.to_radians() * (envelope((ms - 760.) / 178.) - envelope((ms - 939.) / 178.)),
+        tilt: 0.055 * envelope((ms - 760.) / 357.),
         ..Default::default()
-    };
-    if (550..1030).contains(&now) {
-        p.animate(style, (ms - 550.) / 480., false, Gesture::Turn);
     }
-    p
 }
-pub fn preview(t: u64, style: IdleStyle) -> Pose {
+pub fn preview(t: u64) -> Pose {
     let mut p = Pose::default();
     if t < 480 {
-        p.animate(style, t as f32 / 480., false, Gesture::Look(1.));
+        p.animate(t as f32 / 480., Gesture::Look(1.));
     }
     p
 }
@@ -88,27 +85,39 @@ enum Gesture {
     Look(f32),
     Turn,
     DoubleBlink,
+    Stretch,
 }
 impl Pose {
-    fn animate(&mut self, style: IdleStyle, t: f32, deep: bool, gesture: Gesture) {
-        match style {
-            IdleStyle::Prism if deep => self.breath = envelope(t),
-            IdleStyle::Prism => match gesture {
-                Gesture::Look(direction) => {
-                    self.glance = direction * 16_f32.to_radians() * envelope(t);
-                    self.tilt = 0.095 * envelope(t);
-                    self.blink = envelope((t - 0.38) / 0.30);
-                }
-                Gesture::Turn => {
-                    self.turn = FRAC_PI_2 * magnetic(t);
-                    self.hop = bounce(t);
-                }
-                Gesture::DoubleBlink => self.blink = double_blink(t),
-            },
-            IdleStyle::Orbit => self.orbit = PI * magnetic(t),
-            IdleStyle::Silk => self.wave = Some(smooth(t)),
-            IdleStyle::Minimal => {}
+    fn animate(&mut self, t: f32, gesture: Gesture) {
+        match gesture {
+            Gesture::Look(direction) => {
+                self.glance = direction * 16_f32.to_radians() * envelope(t);
+                self.tilt = 0.095 * envelope(t);
+                self.blink = envelope((t - 0.38) / 0.30);
+            }
+            Gesture::Turn => {
+                self.turn = FRAC_PI_2 * magnetic(t);
+                self.hop = bounce(t);
+            }
+            Gesture::DoubleBlink => self.blink = double_blink(t),
+            Gesture::Stretch => {
+                self.stretch = envelope(t);
+                self.tilt = -0.105 * self.stretch;
+                self.blink = if self.night { 0.95 * self.stretch } else { 0. };
+                self.hop = 0.55 * self.stretch;
+            }
         }
+    }
+    pub fn listen(&mut self, now: u64, nod_start: Option<u64>) {
+        let t = (now % 2800) as f32 * 2. * PI / 2800.;
+        self.nod = nod_start.map_or(0., |s| envelope(now.saturating_sub(s) as f32 / 220.));
+        self.glance = 0.125 * t.sin();
+        self.tilt = 0.038 * (2. * t).sin() + 0.14 * self.nod;
+        self.hop = 0.58 * (2. * t).cos() - 1.2 * self.nod;
+    }
+    pub fn nap(&mut self, t: f32) {
+        self.dream = t;
+        self.breath = envelope(t);
     }
     /// Borrow the power and sleep timelines. Mood never sets its own timer.
     pub fn express(&mut self, tone: Tone, effect: Effect, sleep: f32) {
@@ -126,7 +135,7 @@ impl Pose {
 
 pub struct Scheduler {
     seed: u64,
-    context: Option<(IdleStyle, bool)>,
+    context: Option<bool>,
     next: u64,
     burst: Option<(u64, u64, Gesture)>,
 }
@@ -160,33 +169,37 @@ impl Scheduler {
                 4500 + self.random() % 4001
             };
     }
-    pub fn sample(&mut self, now: u64, style: IdleStyle, deep: bool) -> (Pose, u64) {
-        let mut pose = Pose::default();
-        if style == IdleStyle::Minimal {
+    pub fn sample(&mut self, now: u64, deep: bool, night: bool) -> (Pose, u64) {
+        let mut pose = Pose {
+            night,
+            ..Default::default()
+        };
+        if self.context != Some(deep) {
             self.reset();
-            return (pose, u64::MAX);
-        }
-        if self.context != Some((style, deep)) {
-            self.reset();
-            self.context = Some((style, deep));
+            self.context = Some(deep);
             self.schedule(now, deep);
         }
         if now < self.next {
             return (pose, self.next);
         }
         if self.burst.is_none() {
-            let duration = if deep {
-                480
-            } else {
-                320 + self.random() % if style == IdleStyle::Prism { 181 } else { 161 }
-            };
+            let duration = if deep { 840 } else { 320 + self.random() % 181 };
             let gesture = match self.random() % 6 {
                 0 => Gesture::Look(-1.),
                 1 => Gesture::Look(1.),
                 2 | 3 => Gesture::Turn,
-                _ => Gesture::DoubleBlink,
+                4 => Gesture::DoubleBlink,
+                _ => Gesture::Stretch,
             };
-            self.burst = Some((now, duration, gesture));
+            self.burst = Some((
+                now,
+                if night && matches!(gesture, Gesture::Stretch) && !deep {
+                    500
+                } else {
+                    duration
+                },
+                gesture,
+            ));
         }
         let (start, duration, gesture) = self.burst.unwrap();
         let elapsed = now - start;
@@ -195,7 +208,12 @@ impl Scheduler {
             self.schedule(now, deep);
             return (pose, self.next);
         }
-        pose.animate(style, elapsed as f32 / duration as f32, deep, gesture);
+        let t = elapsed as f32 / duration as f32;
+        if deep {
+            pose.nap(t)
+        } else {
+            pose.animate(t, gesture)
+        }
         (pose, (now + 16).min(start + duration))
     }
 }
@@ -204,7 +222,7 @@ mod tests {
     use super::*;
     #[test]
     fn wake_unfolds_hops_blinks_twice_and_looks_both_ways() {
-        let p = |t| boot(t, IdleStyle::Prism);
+        let p = |t| boot(t);
         assert_eq!(p(195).unfold, 0.);
         assert_eq!(p(325).unfold, 0.5);
         assert_eq!(p(455).unfold, 1.);
@@ -236,75 +254,45 @@ mod tests {
         }
     }
     #[test]
-    fn each_motif_rests_over_ninety_percent_and_only_wakes_at_deadlines() {
-        for style in [IdleStyle::Prism, IdleStyle::Orbit, IdleStyle::Silk] {
-            let mut scheduler = Scheduler::new(41);
-            let mut now = 0;
-            let mut animated = 0;
-            let mut turns = 0;
-            let mut tilts = 0;
-            let mut doubles = 0;
-            for _ in 0..300 {
-                let (rest, due) = scheduler.sample(now, style, false);
-                assert_eq!(rest, Pose::default());
-                assert!((4500..=8500).contains(&(due - now)));
-                assert_eq!(scheduler.sample(due - 1, style, false), (rest, due));
-                scheduler.sample(due, style, false);
-                let (p, _) = scheduler.sample(due + 165, style, false);
-                match style {
-                    IdleStyle::Prism => {
-                        turns += u32::from(p.turn > 0.);
-                        tilts += u32::from(p.tilt > 0.);
-                        if p.turn == 0. && p.tilt == 0. {
-                            doubles += 1;
-                            let duration = scheduler.burst.unwrap().1;
-                            for fraction in [0.24, 0.71] {
-                                let mut pose = Pose::default();
-                                pose.animate(style, fraction, false, scheduler.burst.unwrap().2);
-                                assert!(pose.blink > 0.99 && pose.turn == 0.);
-                            }
-                            assert!(duration >= 320);
-                        } else if p.turn > 0. {
-                            assert!(p.hop > 1.4)
-                        } else {
-                            assert!(p.glance.abs() > 0.1)
-                        }
-                    }
-                    IdleStyle::Orbit => assert!(p.orbit > 0.),
-                    IdleStyle::Silk => assert!(p.wave.is_some()),
-                    _ => unreachable!(),
-                }
-                now = due + 165;
-                loop {
-                    let (pose, next) = scheduler.sample(now, style, false);
-                    if next > now + 16 {
-                        assert_eq!(pose, rest);
-                        break;
-                    }
-                    now = next;
-                }
-                let duration = now - due;
-                assert!((320..=500).contains(&duration));
-                animated += duration;
-            }
-            if style == IdleStyle::Prism {
-                assert!(turns > 0 && tilts > 0 && doubles > 0)
-            }
-            assert!(animated * 10 < now);
+    fn gestures_settle_and_rest_more_than_ninety_percent() {
+        let mut scheduler = Scheduler::new(41);
+        let (mut now, mut active, mut seen) = (0, 0, [false; 4]);
+        for _ in 0..300 {
+            let (rest, d) = scheduler.sample(now, false, true);
+            assert!((4500..=8500).contains(&(d - now)));
+            assert_eq!(scheduler.sample(d - 1, false, true), (rest, d));
+            scheduler.sample(d, false, true);
+            let len = scheduler.burst.unwrap().1;
+            assert!((320..=500).contains(&len));
+            let (p, _) = scheduler.sample(d + len / 2, false, true);
+            seen[if p.glance != 0. {
+                0
+            } else if p.turn > 0. {
+                1
+            } else if p.stretch > 0. {
+                assert!(p.blink > 0.9);
+                2
+            } else {
+                3
+            }] = true;
+            now = d + len;
+            active += len;
+            assert_eq!(scheduler.sample(now, false, true).0, rest);
         }
+        assert!(seen.into_iter().all(|b| b) && active * 10 < now);
     }
     #[test]
-    fn deep_prism_only_breathes_and_minimal_has_no_timer() {
-        let mut s = Scheduler::new(11);
-        let (_, d) = s.sample(0, IdleStyle::Prism, true);
+    fn sleep_has_infrequent_dreams_and_music_nods_once() {
+        let mut s = Scheduler::new(9);
+        let (_, d) = s.sample(0, true, false);
         assert!((9000..=13000).contains(&d));
-        s.sample(d, IdleStyle::Prism, true);
-        let (p, _) = s.sample(d + 240, IdleStyle::Prism, true);
-        assert_eq!(p.breath, 1.);
-        assert_eq!(p.turn, 0.);
-        assert_eq!(
-            s.sample(d + 250, IdleStyle::Minimal, false),
-            (Pose::default(), u64::MAX)
-        );
+        s.sample(d, true, false);
+        let (mut p, _) = s.sample(d + 420, true, false);
+        assert_eq!((p.breath, p.dream), (1., 0.5));
+        assert_eq!(s.sample(d + 840, true, false).0, Pose::default());
+        p.listen(310, Some(200));
+        assert_eq!(p.nod, 1.);
+        p.listen(420, Some(200));
+        assert_eq!(p.nod, 0.);
     }
 }

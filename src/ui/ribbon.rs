@@ -40,7 +40,6 @@ pub struct Ribbon {
     shown: bool,
     disabled: bool,
     previous: Option<Frame>,
-    updated: u64,
     progress: u64,
     trim_at: u64,
     last_trim: Option<u64>,
@@ -56,6 +55,7 @@ impl Ribbon {
     ) -> Result<Self> {
         let window = Window::overlay(scale, probe)?;
         let mut state = State::new(cfg, seed);
+        state.night = status.night();
         state.battery(0, status.battery, status.charging);
         let gpu = Renderer::new(window.hwnd, WIDTH, HEIGHT, scale, false)?;
         Ok(Self {
@@ -73,7 +73,6 @@ impl Ribbon {
             shown: false,
             disabled: false,
             previous: None,
-            updated: 0,
             progress: 0,
             trim_at: 1750,
             last_trim: None,
@@ -127,29 +126,56 @@ impl Ribbon {
             Mode::Idle | Mode::DeepIdle => power,
             _ => false,
         };
+        self.dirty |= (power && matches!(self.state.mode, Mode::Sliver | Mode::Media))
+            || (self.state.mode == Mode::Media && self.status.clock != status.clock)
+            || self.state.night != status.night();
+        self.state.night = status.night();
         self.status = status;
     }
     pub fn track(&mut self, now: u64, m: MediaState) {
+        let identity = (&m.title, &m.artist, m.has_session)
+            != (
+                &self.media.title,
+                &self.media.artist,
+                self.media.has_session,
+            );
+        if identity {
+            self.state.new_track(now);
+        }
+        // A newly opened session brings in image codecs, text and media pages.
+        // Coalesce their release with startup/panel trims, never per lyric or skip.
+        if m.has_session && !self.media.has_session {
+            self.request_trim(now);
+        }
         self.state.playback(now, m.is_playing);
-        self.updated = now;
+        if self.state.mode == Mode::Expanded(Tab::Music)
+            && self.media.timeline.map(|t| t.1) != m.timeline.map(|t| t.1)
+        {
+            self.dirty = true;
+        }
+        self.state.lyrics.timeline = m.timeline;
+        self.state.lyrics.updated = now;
         let changed = m.thumbnail_key != self.media.thumbnail_key;
+        self.dirty |= identity || self.media.is_playing != m.is_playing || changed;
         self.media = m;
         if changed {
-            self.evict();
-            self.state.accent = self
-                .media
-                .thumbnail_key
-                .as_deref()
-                .and_then(|k| self.images.get(Path::new(k)))
-                .map_or(NEUTRAL, |(_, _, data)| accent(data));
+            self.cover(self.media.thumbnail_key.clone());
         }
-        self.dirty |= matches!(self.state.mode, Mode::Expanded(Tab::Music) | Mode::Media);
     }
-    pub fn snapshot(&mut self, f: &Frame, capture: bool) -> Result<Vec<u8>> {
+    pub fn cover(&mut self, key: Option<String>) {
+        self.media.thumbnail_key = key;
+        self.dirty = true;
+        self.evict();
+        self.state.accent = self
+            .media
+            .thumbnail_key
+            .as_deref()
+            .and_then(|k| self.images.get(Path::new(k)))
+            .map_or(NEUTRAL, |(_, _, data)| accent(data));
+    }
+    pub fn snapshot(&mut self, f: &Frame, now: u64, capture: bool) -> Result<Vec<u8>> {
         let mut media = self.media.clone();
-        if let Some((elapsed, total)) = &mut media.timeline {
-            *elapsed = (*elapsed + self.progress).min(*total);
-        }
+        media.timeline = self.state.lyrics.position(now, media.is_playing);
         let scene = Scene {
             frame: f,
             status: &self.status,
@@ -174,9 +200,9 @@ impl Ribbon {
             && now < self.state.next
             && now < self.trim_at
             && idle >= self.state.config.idle_delay_secs as u64 * 1000
-            && (prior != Mode::Idle
-                || self.state.config.idle_style != crate::config::IdleStyle::Prism
-                || idle < 180000)
+            && (prior != Mode::Idle || idle < 180000)
+            && !(self.state.window_state == crate::platform::system::PrimaryWindowState::Maximized
+                && self.state.config.shrink_on_maximized)
         {
             return Ok((now + 250).min(self.state.next).min(self.trim_at));
         }
@@ -208,17 +234,17 @@ impl Ribbon {
         if matches!(mode, Mode::Idle | Mode::DeepIdle) {
             due = due.min(now + 250)
         }
-        if mode == Mode::Expanded(Tab::Music)
-            && self.media.is_playing
-            && self.media.timeline.is_some()
-        {
-            let dt = now.saturating_sub(self.updated);
-            self.dirty |= self.progress != dt / 1000;
-            self.progress = dt / 1000;
-            due = due.min(now + 1000 - dt % 1000);
-        } else {
-            self.progress = 0;
+        let position = self.state.lyrics.position(now, self.media.is_playing);
+
+        if mode == Mode::Expanded(Tab::Music) && frame.band == 0. {
+            if let Some((ms, total)) = position {
+                self.dirty |= self.progress != ms / 1000;
+                if self.media.is_playing && ms < total {
+                    due = due.min(now + 1000 - ms % 1000)
+                }
+            }
         }
+        self.progress = position.map_or(0, |(ms, _)| ms / 1000);
         if let Some(end) = self.shelf.armed_until {
             if now >= end {
                 self.shelf.armed_until = None;
@@ -229,9 +255,9 @@ impl Ribbon {
         }
         if self.dirty || self.previous.as_ref() != Some(&frame) {
             self.window.region(&frame, self.scale);
-            if self.snapshot(&frame, false).is_err() {
+            if self.snapshot(&frame, now, false).is_err() {
                 self.rebuild(self.scale)?;
-                self.snapshot(&frame, false)?;
+                self.snapshot(&frame, now, false)?;
             }
             self.frames += 1;
             self.dirty = false;
@@ -242,7 +268,12 @@ impl Ribbon {
             }
         }
         // Return cold startup / expanded pages once, never on periodic motif bursts.
-        if self.trim_at != NEVER && matches!(mode, Mode::Active | Mode::Idle | Mode::DeepIdle) {
+        if self.trim_at != NEVER
+            && matches!(
+                mode,
+                Mode::Active | Mode::Idle | Mode::DeepIdle | Mode::Sliver | Mode::Media
+            )
+        {
             if now >= self.trim_at {
                 unsafe {
                     let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);

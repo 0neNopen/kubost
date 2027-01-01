@@ -247,32 +247,7 @@ impl Window {
             return;
         }
         self.last = Some((w, h, dy));
-        let left = (WIDTH * scale - w as f32) * 0.5;
-        let right = left + w as f32;
-        let ear = ((9. + 3. * f.panel) * scale).min(h as f32 * 0.35);
-        let radius = ((16. + 10. * f.panel) * scale).min(h as f32 - ear);
-        let mut points = Vec::with_capacity(40);
-        for (x, sign) in [(left, -1.), (right, 1.)] {
-            let mut side = Vec::new();
-            for i in 0..=8 {
-                let a = i as f32 * std::f32::consts::FRAC_PI_2 / 8.;
-                side.push(POINT {
-                    x: (x + sign * (1.5 + ear * (1. - a.sin()))).round() as i32,
-                    y: (ear * (1. - a.cos())).round() as i32 + dy,
-                });
-            }
-            for i in 0..=10 {
-                let a = i as f32 * std::f32::consts::FRAC_PI_2 / 10.;
-                side.push(POINT {
-                    x: (x + sign * ((radius + 1.5) * a.cos() - radius)).round() as i32,
-                    y: (h as f32 - radius + (radius + 1.5) * a.sin()).round() as i32 + dy,
-                });
-            }
-            if sign > 0. {
-                side.reverse()
-            }
-            points.extend(side);
-        }
+        let points = outline(f, scale, w, h, dy);
         unsafe {
             let region = CreatePolygonRgn(&points, WINDING);
             if !region.is_invalid() && SetWindowRgn(self.hwnd, Some(region), false) == 0 {
@@ -356,6 +331,54 @@ pub fn schedule(hwnd: HWND, now: u64, deadline: u64) {
                 deadline.saturating_sub(now).clamp(1, 60000) as u32,
                 None,
             );
+        }
+    }
+}
+
+fn outline(f: &crate::core::state::Frame, scale: f32, w: i32, h: i32, dy: i32) -> Vec<POINT> {
+    let left = (WIDTH * scale - w as f32) * 0.5;
+    let right = left + w as f32;
+    let (ear, radius) = crate::ui::layout::corners(f.h, f.panel);
+    let (ear, radius) = (ear * scale, radius * scale);
+    let margin = if f.h < 13. { 0. } else { 1.5 };
+    let mut points = Vec::with_capacity(40);
+    for (x, sign) in [(left, -1.), (right, 1.)] {
+        let mut side = Vec::new();
+        for i in 0..=8 {
+            let a = i as f32 * std::f32::consts::FRAC_PI_2 / 8.;
+            side.push(POINT {
+                x: (x + sign * (margin + ear * (1. - a.sin()))).round() as i32,
+                y: (ear * (1. - a.cos())).round() as i32 + dy,
+            });
+        }
+        for i in 0..=10 {
+            let a = i as f32 * std::f32::consts::FRAC_PI_2 / 10.;
+            side.push(POINT {
+                x: (x + sign * ((radius + margin) * a.cos() - radius)).round() as i32,
+                y: ((h as f32 - radius + (radius + margin) * a.sin()).round() as i32).min(h) + dy,
+            });
+        }
+        if sign > 0. {
+            side.reverse()
+        }
+        points.extend(side);
+    }
+
+    points
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn sliver_never_intercepts_the_row_below_it() {
+        let mut s = crate::core::state::State::new(Default::default(), 1);
+        s.window_state = super::super::system::PrimaryWindowState::Maximized;
+        s.step(2000, 0);
+        let f = s.step(3000, 0);
+        for scale in [1., 1.25, 1.5, 2.] {
+            let h = (11_f32 * scale).ceil() as i32;
+            let points = outline(&f, scale, (f.w * scale).ceil() as i32, h, 0);
+            assert_eq!(points.iter().map(|p| p.y).max(), Some(h));
         }
     }
 }

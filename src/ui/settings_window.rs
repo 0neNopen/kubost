@@ -1,7 +1,7 @@
 //! Shared Control Panel model, hit regions, and native window lifetime.
 use super::{kinetic, layout::*, notch, renderer::*, ribbon::Ribbon};
 use crate::{
-    config::{Config, IdleStyle, DELAYS, HOVER_DELAYS, SCALES},
+    config::{Config, DELAYS, HOVER_DELAYS, SCALES},
     core::{
         motif,
         state::{MediaState, State, Tab, NEVER},
@@ -58,7 +58,9 @@ enum Control {
     Hover(u32),
     Reset,
     Preview,
-    Style(IdleStyle),
+    Shrink,
+    Lyrics,
+    Online,
     Delay(u32),
     Power,
     Color,
@@ -88,10 +90,11 @@ fn targets(page: Page) -> Vec<(Control, Rect)> {
     let group = |x: f32, y: f32, width: f32, i: usize| rect(x + width * i as f32, y, width, 32.);
     match page {
         General => {
-            out.push((Startup, toggle(119.)));
-            out.push((Fullscreen, toggle(241.)));
+            out.push((Startup, toggle(112.)));
+            out.push((Fullscreen, toggle(206.)));
+            out.push((Shrink, toggle(253.)));
             for (i, n) in SCALES.into_iter().enumerate() {
-                out.push((Scale(n), group(382., 164., 54., i)))
+                out.push((Scale(n), group(382., 143., 54., i)))
             }
             for (i, n) in HOVER_DELAYS.into_iter().enumerate() {
                 out.push((Hover(n), group(PAD, 316., (END - PAD) / 3., i)))
@@ -100,15 +103,16 @@ fn targets(page: Page) -> Vec<(Control, Rect)> {
         }
         Appearance => {
             out.push((Preview, PREVIEW));
-            for (i, s) in IdleStyle::ALL.into_iter().enumerate() {
-                out.push((Style(s), group(362., 206., 59., i)))
-            }
             for (i, n) in DELAYS.into_iter().enumerate() {
                 out.push((Delay(n), group(382., 264., 54., i)))
             }
             out.push((Power, toggle(338.)));
         }
-        Music => out.push((Color, toggle(119.))),
+        Music => out.extend([
+            (Color, toggle(114.)),
+            (Lyrics, toggle(166.)),
+            (Online, toggle(218.)),
+        ]),
         Shelf => {
             out.push((Persist, toggle(119.)));
             out.push((Clear, rect(476., 203., 122., 34.)));
@@ -141,6 +145,7 @@ impl<'a> View<'a> {
 pub struct Panel {
     pub page: Page,
     confirm: Option<(Control, u64)>,
+    moment: usize,
     preview_start: Option<u64>,
     next: u64,
 }
@@ -194,13 +199,12 @@ impl Panel {
             }
             Clear => return Action::Clear,
             Preview => {
-                self.preview_start = (cfg.idle_style != IdleStyle::Minimal).then_some(now);
+                self.replay(now);
                 return Action::None;
             }
-            Style(s) => {
-                cfg.idle_style = s;
-                self.preview_start = (s != IdleStyle::Minimal).then_some(now);
-            }
+            Shrink => cfg.shrink_on_maximized ^= true,
+            Lyrics => cfg.show_synced_lyrics ^= true,
+            Online => cfg.online_album_art ^= true,
             Delay(n) => cfg.idle_delay_secs = n,
             Power => cfg.power_animations ^= true,
             Color => cfg.dynamic_album_color ^= true,
@@ -210,14 +214,19 @@ impl Panel {
         }
         Action::Change
     }
+    pub fn replay(&mut self, now: u64) {
+        self.moment = self.moment % 3 + 1;
+        self.preview_start = Some(now);
+        self.invalidate();
+    }
     fn advance(&mut self, now: u64) {
         self.confirm = self.confirm.filter(|&(_, end)| now < end);
         self.next = self.confirm.map_or(NEVER, |(_, end)| end);
         if let Some(start) = self.preview_start {
-            if now >= start + 480 {
+            if now >= start + 1350 {
                 self.preview_start = None
             } else {
-                self.next = self.next.min((now + 16).min(start + 480));
+                self.next = self.next.min((now + 16).min(start + 1350));
             }
         }
     }
@@ -345,13 +354,14 @@ fn emblem(c: &Canvas, x: f32, y: f32, r: f32) -> Result<()> {
         &[(0., rgb(0x101014), 1.), (1., rgb(0x060609), 1.)],
     )?;
     c.stroke(&shield, rgb(0x56565d), 1., (1.25 * k).max(c.px));
-    kinetic::prism(
+    kinetic::kubo(
         c,
         (x, y),
         r,
         motif::Pose::default(),
         0.,
         crate::core::power::Tone::Silver,
+        rgb(WHITE),
     )
 }
 
@@ -378,13 +388,14 @@ impl Panel {
         match self.page {
             General => {
                 card(c, 88., 278.);
-                for y in [149., 210., 271.] {
+                for y in [135., 182., 229., 277.] {
                     divider(c, y)
                 }
                 for (name, y) in [
-                    ("Start with Windows", 119.),
-                    ("Notch scale", 180.),
-                    ("Hide in fullscreen", 241.),
+                    ("Start with Windows", 112.),
+                    ("Notch scale", 159.),
+                    ("Hide in fullscreen", 206.),
+                    ("Shrink on maximized windows", 253.),
                     ("Hover open delay", 295.),
                 ] {
                     label(c, name, y)?
@@ -405,15 +416,28 @@ impl Panel {
                 c.outline(PREVIEW, 15., rgb(WHITE), 0.09, c.px);
                 let mut state = State::new(cfg.clone(), 1);
                 let mut frame = state.step(12000, u64::from(cfg.idle_delay_secs) * 1000);
-                if let Some(start) = self.preview_start {
-                    let t = now.saturating_sub(start).min(480);
-                    frame.pose = motif::preview(t, cfg.idle_style);
+                let elapsed = self.preview_start.map(|start| now.saturating_sub(start));
+                match self.moment {
+                    1 => frame.pose = elapsed.map(motif::boot).unwrap_or_default(),
+                    2 => {
+                        frame.pose.headphones = 1.;
+                        frame.tint = rgb(0xe2ab78);
+                        if let Some(t) = elapsed {
+                            frame.pose.listen(t, None);
+                        }
+                    }
+                    3 => {
+                        frame.sleep = 1.;
+                        if let Some(t) = elapsed {
+                            frame.pose.nap((t as f32 / 1350.).min(1.));
+                        }
+                    }
+                    _ => {}
                 }
-                if cfg.idle_style == IdleStyle::Prism {
-                    frame
-                        .pose
-                        .express(view.status.tone(), frame.power, frame.sleep);
-                }
+                frame.pose.night = view.status.night();
+                frame
+                    .pose
+                    .express(view.status.tone(), frame.power, frame.sleep);
                 let scene = notch::Scene {
                     frame: &frame,
                     status: view.status,
@@ -430,24 +454,30 @@ impl Panel {
                     (PREVIEW.center().0 - CX * scale, PREVIEW.y),
                     scale,
                 )?;
-                let replay = if cfg.idle_style == IdleStyle::Minimal {
-                    "Clock preview"
-                } else {
-                    "Replay preview"
-                };
-                c.text(replay, rect(X, 139., 418., 26.), 12, true, true, 0xc4c6d0)?;
-                card(c, 193., 174.);
-                for y in [251., 309.] {
-                    divider(c, y)
-                }
                 c.text(
-                    "Idle animation style",
-                    rect(PAD, 209., 142., 26.),
-                    14,
-                    false,
-                    false,
-                    WHITE,
+                    "Replay preview",
+                    rect(X, 139., 418., 26.),
+                    12,
+                    true,
+                    true,
+                    0xc4c6d0,
                 )?;
+                let description = match self.moment {
+                    2 => "Listening with headphones",
+                    3 => "Cozy sleep",
+                    _ => "Wake and curiosity",
+                };
+                c.text("Kubo", rect(PAD, 191., 87., 36.), 16, true, false, WHITE)?;
+                c.text(
+                    description,
+                    rect(395., 191., 206., 36.),
+                    13,
+                    false,
+                    true,
+                    SECONDARY,
+                )?;
+                card(c, 247., 120.);
+                divider(c, 309.);
                 label(c, "Idle delay", 280.)?;
                 label(c, "Power edge animations", 338.)?;
                 card(c, 379., 52.);
@@ -469,9 +499,22 @@ impl Panel {
                 c.text(&text, rect(438., 392., 160., 26.), 13, true, true, color)?;
             }
             Music => {
-                card(c, 88., 62.);
-                label(c, "Dynamic album color", 119.)?;
-                card(c, 164., 139.);
+                card(c, 88., 156.);
+                for y in [140., 192.] {
+                    divider(c, y)
+                }
+                label(c, "Dynamic album color", 114.)?;
+                label(c, "Real-time synced lyrics", 166.)?;
+                label(c, "Online album art fallback", 218.)?;
+                c.text(
+                    "Online lookups share track and artist with providers.",
+                    rect(X + 3., 249., 415., 23.),
+                    12,
+                    false,
+                    false,
+                    SECONDARY,
+                )?;
+                card(c, 282., 121.);
                 let m = view.media;
                 let caption = if !m.has_session {
                     "Windows media session"
@@ -482,14 +525,14 @@ impl Panel {
                 };
                 c.text(
                     caption,
-                    rect(PAD, 175., 380., 27.),
+                    rect(PAD, 287., 380., 27.),
                     13,
                     true,
                     false,
                     SECONDARY,
                 )?;
-                c.fill(rect(PAD, 216., 64., 64.), 14., rgb(WHITE), 0.067);
-                c.transform(PAD + 32., 248., 1.75);
+                c.fill(rect(PAD, 321., 64., 64.), 14., rgb(WHITE), 0.067);
+                c.transform(PAD + 32., 353., 1.75);
                 symbol(c, Music, (0., 0.), WHITE)?;
                 c.transform(0., 0., 1.);
                 let track = if !m.has_session {
@@ -502,7 +545,7 @@ impl Panel {
                 let artist = if m.has_session { &m.artist[..] } else { "" };
                 c.text(
                     track,
-                    rect(298., if artist.is_empty() { 232. } else { 218. }, 298., 32.),
+                    rect(298., if artist.is_empty() { 337. } else { 323. }, 298., 32.),
                     18,
                     true,
                     false,
@@ -510,7 +553,7 @@ impl Panel {
                 )?;
                 c.text(
                     artist,
-                    rect(298., 249., 298., 24.),
+                    rect(298., 354., 298., 24.),
                     14,
                     false,
                     false,
@@ -518,7 +561,7 @@ impl Panel {
                 )?;
                 c.text(
                     "Browser profile labels are removed automatically.",
-                    rect(X + 3., 315., 415., 26.),
+                    rect(X + 3., 413., 415., 26.),
                     13,
                     false,
                     false,
@@ -588,7 +631,7 @@ impl Panel {
                     SECONDARY,
                 )?;
                 c.text(
-                    "Zero WebView2 · 100% Offline · MIT License",
+                    "Zero WebView2 · Optional online lookups · MIT License",
                     rect(X, 272., 418., 24.),
                     13,
                     false,
@@ -619,10 +662,13 @@ impl Panel {
                         color,
                     )?;
                 }
-                Startup | Fullscreen | Power | Color | Persist => {
+                Startup | Fullscreen | Power | Color | Persist | Shrink | Lyrics | Online => {
                     let on = match hit {
                         Startup => view.startup,
                         Fullscreen => cfg.hide_in_fullscreen,
+                        Shrink => cfg.shrink_on_maximized,
+                        Lyrics => cfg.show_synced_lyrics,
+                        Online => cfg.online_album_art,
                         Power => cfg.power_animations,
                         Color => cfg.dynamic_album_color,
                         _ => cfg.persist_shelf,
@@ -678,11 +724,6 @@ impl Panel {
                                 n == HOVER_DELAYS[0],
                             )
                         }
-                        Style(s) => (
-                            s.label().to_owned(),
-                            s == cfg.idle_style,
-                            s == IdleStyle::Prism,
-                        ),
                         Delay(n) => (format!("{n}s"), cfg.idle_delay_secs == n, n == DELAYS[0]),
                         _ => unreachable!(),
                     };
@@ -726,7 +767,7 @@ mod tests {
     fn all_five_pages_have_disjoint_in_bounds_targets_and_navigation() {
         let mut panel = Panel::default();
         let mut cfg = Config::default();
-        for (page, len) in PAGES.into_iter().zip([15, 15, 6, 8, 6]) {
+        for (page, len) in PAGES.into_iter().zip([16, 11, 8, 8, 6]) {
             tap(&mut panel, &mut cfg, Control::Nav(page), 100, 2);
             assert_eq!(panel.page, page);
             let boxes = targets(page);
@@ -787,7 +828,7 @@ mod tests {
             }
         }
         assert_eq!(cfg.scale_percent, 130);
-        assert_eq!(cfg.idle_style, IdleStyle::Minimal);
+        assert!(cfg.show_synced_lyrics && !cfg.online_album_art && !cfg.shrink_on_maximized);
         assert_eq!(cfg.hover_delay_ms, 220);
         assert_eq!(cfg.idle_delay_secs, 30);
         assert!(
@@ -842,17 +883,13 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let mut samples = Vec::new();
-        for s in IdleStyle::ALL {
-            tap(&mut panel, &mut cfg, Control::Style(s), 100, 4);
-            let active = crop(&render(&mut panel, &cfg, 265)?);
-            let settled = crop(&render(&mut panel, &cfg, 600)?);
+        for i in 1..=3 {
+            let start = i * 2000;
+            tap(&mut panel, &mut cfg, Control::Preview, start, 4);
+            let active = crop(&render(&mut panel, &cfg, start + 620)?);
+            let settled = crop(&render(&mut panel, &cfg, start + 1350)?);
             assert_eq!(panel.next, NEVER);
-            if s != IdleStyle::Minimal {
-                assert!(active != settled);
-            } else {
-                assert!(active == settled);
-                assert!(panel.preview_start.is_none());
-            }
+            assert!(active != settled);
             assert!(settled
                 .as_chunks::<4>()
                 .0

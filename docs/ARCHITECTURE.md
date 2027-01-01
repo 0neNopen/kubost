@@ -1,4 +1,4 @@
-# Architecture
+# Kubost 1.1.0 architecture
 
 ## Ownership
 
@@ -7,13 +7,16 @@ The main thread holds the single-instance mutex and initializes an OLE STA. It c
 | Component | Responsibility |
 | --- | --- |
 | `src/core/state.rs` | Derive a mode, continuous frame values and the next deadline from monotonic time, input age and explicit events. |
-| `src/core/motif.rs` | Schedule seeded Prism, Orbit and Silk bursts. Compose Kubo’s boot, motion, sleep and power expressions in `Pose`. |
+| `src/core/motif.rs` | Schedule Kubo’s seeded gestures. Compose Kubo’s boot, motion, sleep and power expressions in `Pose`. |
 | `src/core/power.rs` | Convert power transitions to timed completion, surge and heartbeat effects. |
-| `src/ui/kinetic.rs` and `src/ui/power.rs` | Project Kubo, animate the orbits and wave, and fill the Beveled Diving Ribbon or header ticks. |
+| `src/ui/kinetic.rs` and `src/ui/power.rs` | Project Kubo and the headset and fill the Beveled Diving Ribbon or header ticks. |
 | `src/shelf_store.rs` | Persist ordered references and track a session-only set of selected paths. |
 | `src/platform/window.rs` | Create the windows, apply DPI, update the hit region, route notifications and manage the Win32 timer. |
-| `src/platform/system.rs` | Read power, local time and last input age. Watch foreground changes and the foreground thread’s window geometry. |
+| `src/platform/system.rs` | Read power, local time and last input age. Classify primary windows and listen for visibility, focus and geometry events. |
 | `src/platform/media.rs` | Own SMTC event tokens and async operations on an MTA worker. Filter labels, sample the timeline and decode bounded artwork. |
+| `src/core/lyrics.rs` | Parse LRC, interpolate position and schedule cue transitions. |
+| `src/platform/http.rs` | Own HTTPS handles, UTF-8 query escaping, response bounds and backoff. |
+| `src/platform/enrichment.rs` | Dispatch replaceable music requests, match providers and maintain two bounded caches. |
 | `src/platform/icons.rs` | Extract Shell images on a separate STA. Normalize premultiplied BGRA and release temporary GDI objects. |
 | `src/platform/drag_drop.rs` | Implement the drop target, data object, format enumeration and drop source. |
 | `src/ui/ribbon.rs` | Coalesce updates, manage image lifetimes and present changed frames. |
@@ -24,15 +27,19 @@ Worker channels carry owned values. A posted wake message releases the UI from G
 
 ## Scheduling
 
-State priority is hidden, expanded, boot, compact media including its grace period, then stillness or active utility. Spring segments use a closed-form critically damped response and settle to exact endpoints. The scheduler requests 16 ms updates only during motion and playing bars. Expanded playback advances available elapsed time at one-second intervals. Clock updates align with minute boundaries and power broadcasts can request an earlier sample.
+State priority is hidden, expanded, maximized sliver, boot, compact media including its grace period, then stillness or active utility. Spring segments use a closed-form critically damped response and settle to exact endpoints. The scheduler requests 16 ms updates only during motion and playing bars. Expanded playback without lyrics advances available elapsed time at one-second intervals. An active lyric holds EQ and progress steady between transitions. The sliver uses a 420 ms music pulse every 7.2 seconds. Clock updates align with minute boundaries and power broadcasts can request an earlier sample.
 
-The frame deadline is the earliest pending spring, motif or charge event. Idle uses a separate 250 ms `GetLastInputInfo` check between bursts. Unchanged input can return a deadline without rebuilding a frame. Minimal skips the motif scheduler. Playback, panel expansion and hidden states suspend compact effects. No raw input registration, keyboard hook or pointer hook is involved. After a fullscreen slide, the ribbon has no pending timer. Out-of-context accessibility events detect restoration. If notification registration fails the dispatcher falls back to a one-second monitor check.
+The frame deadline is the earliest pending spring, motif or charge event. Idle uses a separate 250 ms `GetLastInputInfo` check between bursts. Unchanged input can return a deadline without rebuilding a frame. Panel expansion and hidden states suspend compact effects. Playback keeps power events active. No raw input registration, keyboard hook or pointer hook is involved. After a fullscreen slide, the ribbon has no pending timer. Out-of-context accessibility events detect restoration. If notification registration fails the dispatcher falls back to a one-second monitor check.
 
-For Prism, the seeded scheduler picks a look with a blink, a hopping quarter turn or a double blink. Gestures last 320–500 ms with 4.5–8.5 seconds at rest. After 180 seconds the state interpolates into sleep and switches to 480 ms breaths separated by 9–13 seconds. `Pose::express` applies warning pitch and partial lid closure, or a smile and lift using the existing surge or completion time. Mood has no timer of its own. Sampling stops on the exact resting frame.
+The seeded scheduler picks a look with a blink, a hopping quarter turn a double blink or a stretch. Gestures last 320–500 ms with 4.5–8.5 seconds at rest. After 180 seconds the state interpolates into sleep and switches to 840 ms breaths separated by 9–13 seconds. `Pose::express` applies warning pitch and partial lid closure, or a smile and lift using the existing surge or completion time. Mood has no timer of its own. Sampling stops on the exact resting frame.
+
+## Primary window state
+
+A zoomed captioned app is Maximized even if its DWM frame covers the monitor. Only a foreground primary window can trigger Fullscreen through coverage or the D3D notification state. If necessary, enumerate visible top-level windows and stop at a qualifying maximized window spanning the top center. Filter iconic, cloaked and shell windows. Preserve the previous classification on overlay or Control Panel focus. The shared corner geometry and SetWindowRgn keep the Stealth Bezel Sliver’s native region at 11 DIP. `shrink_on_maximized` defaults to true.
 
 ## Control Panel
 
-General changes `hover_delay_ms` for the next pointer entry. The state machine uses a single dwell deadline. Click and OLE entry bypass it. Appearance renders the same compact scene at a translated origin. It reads the current status, shows exact charge and schedules a short preview only in response to a choice or replay. `power_animations = false` cancels charge event deadlines without hiding the reading. Music reuses filtered `MediaState` updates. Shelf reads live membership and invalidates clear confirmation on changes. About opens the config file through the shell.
+General changes `hover_delay_ms` for the next pointer entry. The state machine uses a single dwell deadline. Click and OLE entry bypass it. Appearance renders the same compact scene at a translated origin. It reads the current status, shows exact charge and schedules a short preview only on replay through wake, headphones and sleep. `power_animations = false` cancels charge event deadlines without hiding the reading. Music reuses filtered `MediaState` updates. Shelf reads live membership and invalidates clear confirmation on changes. About opens the config file through the shell.
 
 Drawing and clicks use the same per-page rectangles. General reset and Shelf clear are separate actions with 3.5-second deadlines. Navigation cancels both. A closed Control Panel owns no presentation target or pending preview timer. The probe tracks application-owned composition targets independently of driver memory.
 
@@ -46,16 +53,28 @@ Checkboxes and Ctrl+click toggle membership. Select all and Deselect affect the 
 
 A BGRA D3D11 device feeds a premultiplied two-buffer DXGI composition swap chain. DirectComposition attaches the chain to a non-redirected HWND. Direct2D draws in DIPs with per-primitive antialiasing and grayscale DirectWrite text. A native region follows the animated profile with a small antialias margin. The overlay is topmost and non-activating.
 
-The compact clock is centered at every charge level. The Horizon Power Edge measures signed distance from the bottom center along the shell’s straight lip and circular arcs. The Beveled Diving Ribbon closes the outside path with an inset return path. Sample its curved portion at intervals of at most 0.4 DIP and include the exact tangent and taper breakpoints. Both 2.2 DIP edges taper to zero thickness and opacity. The track and active fill each use a single geometry. Project gradient stops from arc distance into brush space to keep symmetric sweeps and warning highlights inside the fill. Expanded utility uses five fractional ticks. Neither view formats a battery percentage.
+In compact music, the centered clock yields to Kubo after stillness or moves right when a lyric is active. The sliver suppresses all text. The Horizon Power Edge measures signed distance from the bottom center along the shell’s straight lip and circular arcs. The Beveled Diving Ribbon closes the outside path with an inset return path. Sample its curved portion at intervals of at most 0.4 DIP and include the exact tangent and taper breakpoints. Both 2.2 DIP edges taper to zero thickness and opacity. The track and active fill each use a single geometry. Project gradient stops from arc distance into brush space to keep symmetric sweeps and warning highlights inside the fill. Expanded utility uses five fractional ticks. Neither view formats a battery percentage.
 
 Kubo uses an orthographic projection. Rotate four vertical cube edges by yaw and pitch, then reuse their endpoints for the glass crown, walls and seams. Map the visor silhouette through the four corners of each wall in local UV coordinates. The wall midpoint gives the facing component of its normal. Cull visors at or below 0.15, easing to full opacity at 0.4. Identical local marks make a 90° turn seamless. The Control Panel preview calls the same renderer.
 
 The Kubo shield shares its proportions and paired visors across the SVG, Control Panel emblems and icon generator. `src/platform/brand_icon.rs` supplies the mark geometry and the adaptive monochrome tray DIB. At small sizes the tray uses solid faces and transparent visor cutouts. The build script embeds the seven-size icon group with the Windows resource compiler when present.
 
-Hardware creation falls back to WARP. Unit tests force WARP on a bitmap target independent of DWM. The probe reads the actual swap-chain target before Present. Scale changes and a failed draw recreate device resources from retained CPU images. Eviction follows shelf membership and the current media key. Startup, expanded views and the Control Panel can fault in cold pages. Closing either panel schedules a one-time request to Windows to release cold working-set pages while compact. Requests during a cooldown wait until at least 30 seconds have elapsed since the previous trim. Resident memory varies as pages return.
+Hardware creation falls back to WARP. Unit tests force WARP on a bitmap target independent of DWM. The probe reads the actual swap-chain target before Present. Scale changes and a failed draw recreate device resources from retained CPU images. Eviction follows shelf membership and the current media key. Startup, expanded views and the Control Panel can fault in cold pages. Opening a new media session or closing either panel schedules a one-time request to Windows to release cold working-set pages while compact. Requests during a cooldown wait until at least 30 seconds have elapsed since the previous trim. Resident memory varies as pages return.
 
 ## Data and failure behavior
 
-The config reader defaults invalid or absent fields and restricts idle delay, hover delay and scale to the UI presets. Earlier idle preset strings are accepted as aliases for Prism and Silk. Saving writes lowercase preset names. Invalid TOML falls back to defaults without a repair write. Shelf JSON is an array of absolute paths. Missing and duplicate entries are pruned on load. With `persist_shelf = false`, startup ignores the saved list and removes it. Switching off keeps live references and selection, skips writes and removes the saved list. Switching on writes current paths. Both stores write a sibling temporary file, sync it and rename it. Removal only changes the list.
+The config reader defaults invalid or absent fields and restricts idle delay, hover delay and scale to the UI presets. Serde skips the retired style setting and omits it on save. Invalid TOML falls back to defaults without a repair write. Shelf JSON is an array of absolute paths. Missing and duplicate entries are pruned on load. With `persist_shelf = false`, startup ignores the saved list and removes it. Switching off keeps live references and selection, skips writes and removes the saved list. Switching on writes current paths. Both stores write a sibling temporary file, sync it and rename it. Removal only changes the list.
 
-SMTC thumbnail decode is capped at 128 pixels on the longest edge. Event subscriptions are released on session change. Async waits are bounded and interruptible on shutdown. Source IDs are used for track identity only. Neither media metadata nor image pixels are written to application storage.
+## Music integrity and online services
+
+1. The SMTC MTA reads fresh raw thumbnail bytes on each properties refresh and computes FNV-1a. A new identity clears previous art. Exact carryover is held back. Timed receives on the command channel schedule checks at 500 and 1500 ms without sleeping through commands. Fresh accepted bytes cancel the pending checks.
+2. WIC limits decoded output to 128 px on its longest side. Check transparent corners and borders, browser identity and a normalized Shell image fingerprint before publishing premultiplied BGRA. If no accepted image is available, render a note. The pixel test is heuristic.
+3. A separate worker owns WinHTTP and disk caches. A generation counter invalidates old jobs immediately. Check it around I/O and again at the UI event boundary. Valid SMTC art overrides fallback. A missing cover with `online_album_art = true` gets a 750 ms settling window. Query iTunes Search then Deezer, with artist and title, and request only a matching image from an allowlisted HTTPS CDN. Revalidate cached and downloaded art through WIC. `show_synced_lyrics` is opt-in. Ask LRCLIB for a track including duration in seconds when known. On 404 or absent timed text, search once. Require normalized artist/title equality and a duration within four seconds when both are available. Prefer the closest duration.
+
+No added crates are needed. Every native HTTPS transaction sets 4 s connect and 5 s receive timeouts and caps the body at 512 KiB. Disable cookies, authentication and redirects. A 429 pauses the host, respecting numeric Retry-After with a minimum 60 seconds and default 120 seconds. Cancellation is cooperative across blocking calls. Both switches off suppresses provider requests.
+
+Normalize the artist/title pair and hash it to a hexadecimal filename. Under the configuration directory, keep 250 entries in `lyrics` and 200 in `art-cache`. Touch modification time on use and evict least-recent entries on atomic writes. A miss sentinel stores its own timestamp and expires after 24 hours. Transport failures stay retryable.
+
+## Timed lines
+
+Convert SMTC ticks to milliseconds, accounting for the provider’s last update. Anchor to the UI’s monotonic clock on receipt. Interpolate only during playback and clamp at duration. Parse multiple timestamps and signed offsets, stably sort, then binary-search the active line. A positive offset advances the display. The next boundary sets an absolute deadline. Only line changes need 220 ms of transition frames. Paused, hidden and sliver scenes have no advancing lyric deadline. Independent charge, clock and input deadlines remain in force.

@@ -1,7 +1,7 @@
 # Run from the repository root after building the release probe example.
 param([string]$OutputDirectory = (Join-Path ([IO.Path]::GetTempPath()) ("Kubost-" + [guid]::NewGuid().ToString("N"))))
 $ErrorActionPreference = 'Stop'
-$exe = (Resolve-Path 'target/phase1-release/release/examples/probe.exe').Path
+$exe = (Resolve-Path 'target/phase2-release/release/examples/probe.exe').Path
 if (!(Test-Path -LiteralPath $OutputDirectory)) { New-Item -ItemType Directory -Path $OutputDirectory | Out-Null }
 $OutputDirectory = (Resolve-Path -LiteralPath $OutputDirectory).Path
 if ($OutputDirectory.StartsWith((Get-Location).Path + '\',[StringComparison]::OrdinalIgnoreCase)) { throw 'Choose a new temporary directory outside the repository.' }
@@ -40,9 +40,11 @@ $start.UseShellExecute = $false
 $start.RedirectStandardOutput = $true
 $start.CreateNoWindow = $true
 $probe = [Diagnostics.Process]::Start($start)
+$samples = @()
 try {
     while ($null -ne ($line = $probe.StandardOutput.ReadLine())) {
         if ($line -like 'sample *') {
+            $samples += $line.Substring(7)
             Start-Sleep -Milliseconds 2000
             $probe.Refresh()
             $resident = $probe.WorkingSet64
@@ -52,6 +54,9 @@ try {
         } else { $line }
     }
     $probe.WaitForExit()
+    foreach ($required in 'Active','Idle','DeepSleep','Sliver','StaticLyrics','ExpandedLyrics','Hidden','SettledAfterClose') {
+        if ($samples -notcontains $required) { throw "Missing measurement $required" }
+    }
     if ($probe.ExitCode -ne 0) { throw "Live probe exited $($probe.ExitCode)" }
 } finally {
     if (!$probe.HasExited) { $probe.WaitForExit() }

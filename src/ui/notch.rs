@@ -34,9 +34,8 @@ pub(super) fn draw_at(c: &mut Canvas, s: &Scene, origin: (f32, f32), scale: f32)
     c.transform(origin.0, origin.1 - f.slide * f.h * scale, scale);
     let left = CX - f.w / 2.;
     let right = CX + f.w / 2.;
-    let ear = (9. + 3. * f.panel).min(f.h * 0.35);
     let h = f.h;
-    let r = (16. + 10. * f.panel).min(h - ear);
+    let (ear, r) = corners(h, f.panel);
     let k = 0.552285;
     let shell = c.path((left - ear, 0.), true, |p| {
         curve(
@@ -63,7 +62,9 @@ pub(super) fn draw_at(c: &mut Canvas, s: &Scene, origin: (f32, f32), scale: f32)
     let media = (if s.tab == Tab::Music { panel } else { 0. }) + compact * f.media;
     let art = rect(left + 19., 6., 20., 20.);
     if media * f.wash > 0. {
-        let center = if panel > 0. {
+        let center = if f.slim > 0.5 {
+            (CX, h)
+        } else if panel > 0. {
             COVER.center()
         } else {
             art.center()
@@ -111,35 +112,56 @@ pub(super) fn draw_at(c: &mut Canvas, s: &Scene, origin: (f32, f32), scale: f32)
             );
         }
     }
-    if compact > 0. && h > 12. {
-        let ordinary = compact * (1. - f.media);
-        if f.companion > 0. {
-            c.alpha = ordinary * f.companion;
-            super::kinetic::draw(c, f, s.status.tone())?;
-        }
-        if ordinary * (1. - f.companion) > 0. && h >= 24. {
-            c.alpha = ordinary * (1. - f.companion);
-            utility(c, s, CX, 14.8, true)?;
-        }
+    if compact > 0. && h > 6. {
+        let content = compact * super::super::core::motif::smooth((h - 20.) / 9.);
         if f.edge_opacity > 0. {
             c.alpha = f.edge_opacity;
             super::power::horizon(c, f, r, s.status)?;
         }
-        if f.media > 0. {
-            c.alpha = compact * f.media;
-            artwork(c, s, art, 5.)?;
-            for (i, h) in f.bars.into_iter().enumerate() {
+        if f.slim > 0. && f.media > 0. {
+            c.alpha = f.slim * f.media * compact;
+            for (i, b) in f.bars.into_iter().enumerate() {
+                let height = b.clamp(2., 4.);
                 c.fill(
-                    rect(right - 36. + i as f32 * 5., 16. - h / 2., 2.7, h),
-                    1.35,
+                    rect(CX - 8.5 + 6.5 * i as f32, 4.3 - height * 0.5, 4., height),
+                    height * 0.5,
                     f.tint,
-                    1.,
+                    0.93,
                 );
+            }
+        }
+        if content > 0. {
+            if f.companion > 0. {
+                c.alpha = content * f.companion * (1. - f.strip);
+                super::kinetic::draw(c, f, s.status.tone())?;
+            }
+            let label = content * (1. - f.companion) * (1. - f.strip);
+            if label > 0. {
+                c.alpha = label;
+                utility(c, s, CX, 14.8, true)?;
+            }
+            if f.media > 0. {
+                c.alpha = content * f.media;
+                artwork(c, s, art, 5.)?;
+                for (i, b) in f.bars.into_iter().enumerate() {
+                    c.fill(
+                        rect(right - 36. + 5. * i as f32, 15. - b * 0.5, 2.7, b),
+                        1.35,
+                        f.tint,
+                        1.,
+                    );
+                }
+                // Keep fixed text boxes clear of the moving cover and EQ.
+                if f.strip > 0. && f.w > 340. {
+                    c.alpha *= ((f.w - 340.) / 16.).min(1.) * f.strip;
+                    c.text(&s.status.clock, STRIP_CLOCK, 12, true, true, WHITE)?;
+                    line_transition(c, f, STRIP, false, true)?;
+                }
             }
         }
     }
     if panel > 0. {
-        let zoom = h / 190.;
+        let zoom = h / (190. + 34. * f.band);
         c.transform(
             origin.0 + CX * (1. - zoom) * scale,
             origin.1 - f.slide * h * scale,
@@ -162,6 +184,49 @@ pub(super) fn draw_at(c: &mut Canvas, s: &Scene, origin: (f32, f32), scale: f32)
     Ok(())
 }
 
+fn harmony(f: &Frame, factor: f32) -> u32 {
+    let [r, g, b] = crate::core::color::mix(rgb(WHITE), f.tint, factor * f.wash)
+        .map(|x| (x * 255.).round() as u32);
+    (r << 16) | (g << 8) | b
+}
+fn line_transition(c: &mut Canvas, f: &Frame, r: Rect, next: bool, compact: bool) -> Result<()> {
+    let cue = &f.cue;
+    let (a, b) = if next {
+        (&cue.prior_next, &cue.next)
+    } else {
+        (&cue.previous, &cue.current)
+    };
+    let base = c.alpha;
+    c.clipped(r, |c| {
+        for (text, opacity, offset) in [
+            (a, 1. - cue.blend, -cue.blend),
+            (b, cue.blend, 1. - cue.blend),
+        ] {
+            if let Some(text) = text.as_deref().filter(|_| opacity > 0.) {
+                c.alpha = base * opacity;
+                c.text(
+                    text,
+                    Rect {
+                        y: r.y + offset * r.h * 0.91,
+                        ..r
+                    },
+                    if next {
+                        11
+                    } else if compact {
+                        12
+                    } else {
+                        13
+                    },
+                    !next,
+                    !compact,
+                    if next { SECONDARY } else { harmony(f, 0.15) },
+                )?;
+            }
+        }
+        c.alpha = base;
+        Ok(())
+    })
+}
 fn utility(c: &mut Canvas, s: &Scene, center: f32, y: f32, compact: bool) -> Result<()> {
     let (font, clock) = if compact { (15, 46.) } else { (13, 40.) };
     let extra = if !compact && s.status.battery.is_some() {
@@ -176,7 +241,11 @@ fn utility(c: &mut Canvas, s: &Scene, center: f32, y: f32, compact: bool) -> Res
         font,
         true,
         true,
-        WHITE,
+        if compact {
+            harmony(s.frame, 0.18 * s.frame.media)
+        } else {
+            WHITE
+        },
     )?;
     if !compact {
         super::power::ticks(c, left + clock + 9., y, s.status);
@@ -205,6 +274,17 @@ fn header(c: &mut Canvas, s: &Scene) -> Result<()> {
             true,
             true,
             if active { WHITE } else { SECONDARY },
+        )?;
+    }
+    if let Some(p) = s.frame.shelf_pose {
+        super::kinetic::kubo(
+            c,
+            (CX, 24.),
+            8.8,
+            p,
+            0.,
+            crate::core::power::Tone::Silver,
+            rgb(BLUE),
         )?;
     }
     utility(c, s, 334., 24.5, false)?;
@@ -265,7 +345,8 @@ fn artwork(c: &Canvas, s: &Scene, r: Rect, radius: f32) -> Result<()> {
     c.outline(r.inset(0.4), radius, tint, 0.36, 0.8);
     Ok(())
 }
-fn time(t: u64) -> String {
+fn time(ms: u64) -> String {
+    let t = ms / 1000;
     format!("{}:{:02}", t / 60, t % 60)
 }
 fn music(c: &mut Canvas, s: &Scene) -> Result<()> {
@@ -335,15 +416,25 @@ fn music(c: &mut Canvas, s: &Scene) -> Result<()> {
             );
         }
     }
+    let band = s.frame.band;
+    let rail = seek(band);
+    if band > 0.85 {
+        let alpha = c.alpha;
+        c.alpha *= ((band - 0.85) / 0.15).min(1.);
+        for (i, r) in LYRIC_ROWS.into_iter().enumerate() {
+            line_transition(c, s.frame, r, i == 1, false)?;
+        }
+        c.alpha = alpha;
+    }
     if let Some((elapsed, total)) = m.timeline.filter(|t| t.1 > 0) {
-        let w = SEEK.w * (elapsed.min(total) as f32 / total as f32);
-        c.fill(SEEK, 1.5, rgb(WHITE), 0.14);
+        let w = rail.w * (elapsed.min(total) as f32 / total as f32);
+        c.fill(rail, 1.5, rgb(WHITE), 0.14);
         if w > 0. {
-            c.fill(Rect { w, ..SEEK }, 1.5, s.frame.tint, 1.)
+            c.fill(Rect { w, ..rail }, 1.5, s.frame.tint, 1.)
         }
         c.text(
             &time(elapsed),
-            rect(36., 154., 60., 21.),
+            rect(36., rail.y + 6., 60., 21.),
             11,
             false,
             false,
@@ -351,7 +442,7 @@ fn music(c: &mut Canvas, s: &Scene) -> Result<()> {
         )?;
         c.text(
             &time(total),
-            rect(361., 154., 47., 21.),
+            rect(361., rail.y + 6., 47., 21.),
             11,
             false,
             true,
@@ -525,8 +616,7 @@ mod tests {
     use crate::{config::Config, core::state::State, shelf_store::Entry};
     use windows::Win32::Foundation::HWND;
     #[test]
-    fn warp_resolves_the_power_edge_and_all_motifs() -> Result<()> {
-        use crate::config::IdleStyle;
+    fn warp_resolves_the_power_edge_kubo_and_sliver() -> Result<()> {
         let mut gpu = Renderer::new(HWND::default(), WIDTH, HEIGHT, 2., true)?;
         let stride = gpu.width as usize;
         let mut render = |frame: &Frame, level| {
@@ -611,22 +701,85 @@ mod tests {
         state.playback(1610, true);
         state.step(1610, 0);
         let media = render(&state.step(2000, 0), 100)?;
-        assert!(at(&media, 200)[1] < 65);
-        for style in [IdleStyle::Prism, IdleStyle::Orbit, IdleStyle::Silk] {
-            let mut s = State::new(
-                Config {
-                    idle_style: style,
-                    ..Config::default()
-                },
-                1,
-            );
+        assert!(at(&media, 200)[1] > 150);
+        state.window_state = crate::platform::system::PrimaryWindowState::Maximized;
+        state.step(2400, 0);
+        let sliver = render(&state.step(2900, 0), 60)?;
+        assert!(sliver[22 * stride * 4..].iter().all(|v| *v == 0));
+        assert!(sliver[20 * stride * 4..22 * stride * 4]
+            .iter()
+            .any(|v| *v > 100));
+        {
+            let mut s = State::new(Config::default(), 1);
             let rest = render(&s.step(10000, 10000), 50)?;
             let due = s.next;
             s.step(due, due);
             let moving = render(&s.step(due + 145, due + 145), 50)?;
-            assert!(rest != moving, "{style:?} stayed still");
+            assert!(rest != moving, "Kubo stayed still");
             let settled = render(&s.step(due + 500, due + 500), 50)?;
-            assert!(rest == settled, "{style:?} did not return to rest");
+            assert!(rest == settled, "Kubo did not return to rest");
+        }
+        Ok(())
+    }
+    #[test]
+    fn warp_lyrics_are_confined_to_their_band_even_mid_slide() -> Result<()> {
+        use crate::core::lyrics::Lyrics;
+        let mut state = State::new(
+            Config {
+                show_synced_lyrics: true,
+                ..Default::default()
+            },
+            1,
+        );
+        let mut gpu = Renderer::new(HWND::default(), WIDTH, HEIGHT, 2., true)?;
+        let status = Status {
+            clock: "12:30".into(),
+            battery: Some(52),
+            charging: false,
+        };
+        let media = MediaState {
+            has_session: true,
+            is_playing: true,
+            timeline: Some((0, 180000)),
+            ..Default::default()
+        };
+        let shelf = Shelf::default();
+        let render = |gpu: &mut Renderer, f: &Frame| {
+            gpu.draw(true, |c| {
+                draw(
+                    c,
+                    &Scene {
+                        frame: f,
+                        status: &status,
+                        media: &media,
+                        shelf: &shelf,
+                        drag: false,
+                        tab: Tab::Music,
+                        hover: None,
+                    },
+                )
+            })
+        };
+        state.playback(2000, true);
+        state.lyrics.timeline = media.timeline;
+        state.lyrics.updated = 2000;
+        state.lyrics.lines = Lyrics::parse(&format!(
+            "[00:00.00]{}\n[00:04.00]Fixture B\n[00:08.00]Next",
+            "Long phrase ".repeat(30)
+        ));
+        state.step(2000, 0);
+        for (start, end, top, bottom) in [(2000, 6000, 4, 26), (6800, 10000, 139, 176)] {
+            if start > 2000 {
+                state.open(Tab::Music);
+                state.step(start, 0);
+            }
+            let a = render(&mut gpu, &state.step(start + 600, 0))?;
+            state.step(end, 0);
+            let b = render(&mut gpu, &state.step(end + 110, 0))?;
+            assert!(a != b);
+            let stride = gpu.width as usize * 4;
+            assert!(a[..2 * top * stride] == b[..2 * top * stride]);
+            assert!(a[2 * bottom * stride..] == b[2 * bottom * stride..]);
         }
         Ok(())
     }
@@ -651,7 +804,7 @@ mod tests {
             has_session: true,
             title: "日曜 🎧 ".repeat(90),
             artist: "Ensemble".repeat(90),
-            timeline: Some((42, 284)),
+            timeline: Some((42000, 284000)),
             thumbnail_key: Some("cover".into()),
             ..Default::default()
         };

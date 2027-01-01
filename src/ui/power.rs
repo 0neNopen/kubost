@@ -20,6 +20,7 @@ struct Contour {
     radius: f32,
     y: f32,
     half: f32,
+    core: f32,
 }
 impl Contour {
     fn new(width: f32, height: f32, radius: f32) -> Self {
@@ -28,6 +29,7 @@ impl Contour {
             half_flat,
             radius,
             y: height,
+            core: 1.9 + (RIBBON_THICKNESS - 1.9) * ((height - 11.) / 21.).clamp(0., 1.),
             half: half_flat + radius * WRAP,
         }
     }
@@ -54,14 +56,14 @@ impl Contour {
     fn taper(span: f32) -> f32 {
         14_f32.min(span * 0.38)
     }
-    fn thickness(span: f32, offset: f32) -> f32 {
+    fn thickness(&self, span: f32, offset: f32) -> f32 {
         if offset.abs() >= span {
             return 0.;
         }
-        RIBBON_THICKNESS * ((span - offset.abs()) / Self::taper(span)).min(1.)
+        self.core * ((span - offset.abs()) / Self::taper(span)).min(1.)
     }
     fn inner(&self, span: f32, offset: f32) -> Point {
-        self.point(offset, Self::thickness(span, offset))
+        self.point(offset, self.thickness(span, offset))
     }
     // Three exact straight segments on a flat lip. Refine only the curved
     // portion of the sloped inside face, keeping both tangencies explicit.
@@ -240,7 +242,7 @@ mod tests {
             let mut prior = 0.;
             for i in 0..=100 {
                 let d = span - taper * i as f32 / 100.;
-                let thickness = Contour::thickness(span, d);
+                let thickness = rim.thickness(span, d);
                 assert!(thickness >= prior);
                 assert!((thickness - RIBBON_THICKNESS * i as f32 / 100.).abs() < 0.0001);
                 prior = thickness;
@@ -254,7 +256,7 @@ mod tests {
                 let (u, v) = rim.inner(span, -d);
                 assert!((x + u - 2. * CX).abs() < 0.0001 && y == v);
                 let (a, b) = rim.contour_point(d);
-                assert!(((a - x).hypot(b - y) - Contour::thickness(span, d)).abs() < 0.0001);
+                assert!(((a - x).hypot(b - y) - rim.thickness(span, d)).abs() < 0.0001);
                 for (x, y) in [(x, y), (u, v), (a, b), rim.contour_point(-d)] {
                     let dx = ((x - CX).abs() - rim.half_flat).max(0.);
                     assert!(dx.hypot(y - 16.) <= 16.0001);

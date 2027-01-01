@@ -243,6 +243,23 @@ fn extract_via_shell_item_image_factory(wide_path: &[u16]) -> Option<(u32, u32, 
     extract_bitmap_top_down_bgra(hbmp)
 }
 
+/// Restrict Shell parsing to local executable paths or a single AppsFolder ID.
+pub(super) fn app_icon(source: &str) -> Option<(u32, u32, Vec<u8>)> {
+    let bytes = source.as_bytes();
+    let path = if bytes.first().is_some_and(u8::is_ascii_alphabetic)
+        && source.get(1..3) == Some(":\\")
+        && source.to_ascii_lowercase().ends_with(".exe")
+    {
+        PathBuf::from(source)
+    } else if !source.is_empty() && source.len() <= 512 && !source.contains(['/', '\\', ':', '\0'])
+    {
+        PathBuf::from(format!("shell:AppsFolder\\{source}"))
+    } else {
+        return None;
+    };
+    extract_via_shell_item_image_factory(&path_to_wide_nul(&path)?)
+}
+
 fn extract_via_shgetfileinfo(wide_path: &[u16]) -> Option<(u32, u32, Vec<u8>)> {
     let mut sfi = SHFILEINFOW::default();
     let res = unsafe {

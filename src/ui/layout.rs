@@ -2,7 +2,11 @@ use crate::core::{events::MediaCommand, state::Tab};
 use taffy::prelude::*;
 
 pub const WIDTH: f32 = 440.;
-pub const HEIGHT: f32 = 192.;
+pub const HEIGHT: f32 = 226.;
+pub fn corners(h: f32, panel: f32) -> (f32, f32) {
+    let ear = (9. + 3. * panel).min(h * 0.42);
+    (ear, (16. + 10. * panel).min((h - ear).max(4.)))
+}
 pub const CX: f32 = WIDTH / 2.;
 #[derive(Copy, Clone, PartialEq, Debug)]
 pub struct Rect {
@@ -54,6 +58,15 @@ pub const COVER: Rect = rect(36., 63., 64., 64.);
 pub const TITLE: Rect = rect(120., 49., 282., 28.);
 pub const ARTIST: Rect = rect(120., 78., 282., 20.);
 pub const SEEK: Rect = rect(36., 148., 368., 3.);
+pub const LYRIC_ROWS: [Rect; 2] = [rect(36., 139., 368., 19.), rect(36., 159., 368., 17.)];
+pub const STRIP: Rect = rect(87., 4., 194., 22.);
+pub const STRIP_CLOCK: Rect = rect(288., 4., 50., 22.);
+pub fn seek(band: f32) -> Rect {
+    Rect {
+        y: SEEK.y + 34. * band,
+        ..SEEK
+    }
+}
 pub fn check(r: Rect) -> Rect {
     rect(r.x + 5., r.y + 5., 16., 16.)
 }
@@ -149,7 +162,7 @@ mod tests {
     use super::*;
     fn disjoint(boxes: &[Rect]) {
         for (i, &a) in boxes.iter().enumerate() {
-            assert!(a.x >= 12. && a.x + a.w <= 428. && a.y >= 0. && a.y + a.h <= 190.);
+            assert!(a.x >= 12. && a.x + a.w <= 428. && a.y >= 0. && a.y + a.h <= 224.);
             for &b in &boxes[i + 1..] {
                 assert!(!a.intersects(b), "{a:?} {b:?}")
             }
@@ -161,6 +174,19 @@ mod tests {
         items.extend(TABS);
         items.extend(CONTROLS.map(|p| p.0));
         disjoint(&items)
+    }
+    #[test]
+    fn lyrics_clear_transport_seek_text_clock_and_art() {
+        let mut boxes = vec![COVER, TITLE, ARTIST, seek(1.), rect(36., 188., 372., 21.)];
+        boxes.extend(LYRIC_ROWS);
+        boxes.extend(CONTROLS.map(|c| c.0));
+        disjoint(&boxes);
+        disjoint(&[
+            rect(61., 6., 20., 20.),
+            STRIP,
+            STRIP_CLOCK,
+            rect(362., 7., 15., 18.),
+        ]);
     }
     #[test]
     fn shelf_subheader_hit_targets_keep_the_gap_inert() {

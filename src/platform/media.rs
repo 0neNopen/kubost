@@ -8,19 +8,13 @@ use std::time::{Duration, Instant};
 
 use windows::core::{Error, Interface, Result as WinResult, RuntimeType, HRESULT};
 use windows::Foundation::TypedEventHandler;
-use windows::Graphics::Imaging::{
-    BitmapAlphaMode, BitmapDecoder, BitmapInterpolationMode, BitmapPixelFormat, BitmapTransform,
-    ColorManagementMode, ExifOrientationMode,
-};
 use windows::Media::Control::{
     CurrentSessionChangedEventArgs, GlobalSystemMediaTransportControlsSession,
     GlobalSystemMediaTransportControlsSessionManager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus, MediaPropertiesChangedEventArgs,
     PlaybackInfoChangedEventArgs,
 };
-use windows::Storage::Streams::{
-    IRandomAccessStream, IRandomAccessStreamReference, IRandomAccessStreamWithContentType,
-};
+use windows::Storage::Streams::{DataReader, IRandomAccessStreamReference};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
@@ -48,10 +42,10 @@ fn check_com_init_hresult(hr: HRESULT) -> WinResult<()> {
     }
 }
 
-struct ComMtaGuard;
+pub(super) struct ComMtaGuard;
 
 impl ComMtaGuard {
-    fn init_mta() -> WinResult<Self> {
+    pub(super) fn init_mta() -> WinResult<Self> {
         let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         check_com_init_hresult(hr)?;
         Ok(Self)
@@ -192,47 +186,118 @@ struct TrackIdentity {
     artist: String,
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct TrackThumbnailCache {
     current_track: Option<TrackIdentity>,
     current_key: Option<String>,
+    last_track_thumb_hash: Option<u64>,
+    active_hash: Option<u64>,
+    rejected: Option<u64>,
+    retries: std::collections::VecDeque<Instant>,
     seq: u64,
+    app_icon: Option<(String, Option<u64>)>,
 }
-
 impl TrackThumbnailCache {
-    fn needs_thumbnail_decode(&self, track: &TrackIdentity, allow_retry: bool) -> bool {
-        if self.current_track.as_ref() != Some(track) {
-            true
-        } else {
-            self.current_key.is_none() && allow_retry
+    fn begin(&mut self, track: &TrackIdentity, now: Instant) -> bool {
+        if self.current_track.as_ref() == Some(track) {
+            return false;
         }
+        self.last_track_thumb_hash = self.active_hash.take().or(self.last_track_thumb_hash);
+        self.current_track = Some(track.clone());
+        self.current_key = None;
+        self.rejected = None;
+        self.retries = [500, 1500].map(|ms| now + Duration::from_millis(ms)).into();
+        true
     }
-
-    fn begin_track(&mut self, track: TrackIdentity) {
-        if self.current_track.as_ref() != Some(&track) {
-            self.current_track = Some(track);
-            self.current_key = None;
-        }
+    fn needs_decode(&self, hash: u64) -> bool {
+        Some(hash) != self.active_hash
+            && Some(hash) != self.last_track_thumb_hash
+            && Some(hash) != self.rejected
     }
-
-    fn record_decoded(&mut self, track: TrackIdentity) -> String {
-        self.seq = self.seq.saturating_add(1);
+    fn record(&mut self, hash: u64) -> String {
+        self.active_hash = Some(hash);
+        self.seq += 1;
         let key = format!("media:thumb:{}", self.seq);
-        self.current_track = Some(track);
         self.current_key = Some(key.clone());
+        self.retries.clear();
         key
     }
-
-    fn current_key(&self) -> Option<&str> {
-        self.current_key.as_deref()
-    }
-
     fn clear_session(&mut self) {
-        self.current_track = None;
-        self.current_key = None;
+        *self = Self {
+            seq: self.seq,
+            ..Self::default()
+        };
+    }
+    fn app_hash(&mut self, source: &str) -> Option<u64> {
+        if let Some((id, h)) = &self.app_icon {
+            if id == source {
+                return *h;
+            }
+        }
+        let hash = super::icons::app_icon(source).map(|(w, h, data)| icon_fingerprint(w, h, &data));
+        self.app_icon = Some((source.into(), hash));
+        hash
     }
 }
-
+pub(super) fn fnv(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf29ce484222325, |acc, &b| {
+        (acc ^ b as u64).wrapping_mul(0x100000001b3)
+    })
+}
+fn browser(source: &str) -> bool {
+    let s = source.to_ascii_lowercase();
+    [
+        "brave",
+        "chrome",
+        "msedge",
+        "firefox",
+        "opera",
+        "vivaldi",
+        "arc",
+        "waterfox",
+        "zen",
+        "floorp",
+        "chromium",
+        "microsoftedge",
+    ]
+    .iter()
+    .any(|id| s.contains(id))
+}
+/// Use the same normalized grid on Shell bitmaps and differently sized thumbnails.
+fn icon_fingerprint(w: u32, h: u32, data: &[u8]) -> u64 {
+    let mut grid = [0u8; 16 * 16 * 4];
+    for (i, cell) in grid.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let x = (2 * (i % 16) + 1) * w as usize / 32;
+        let y = (2 * (i / 16) + 1) * h as usize / 32;
+        let offset = (y * w as usize + x) * 4;
+        for (out, v) in cell.iter_mut().zip(&data[offset..offset + 4]) {
+            *out = v >> 3;
+        }
+    }
+    fnv(&grid)
+}
+pub fn is_likely_app_icon_impostor(width: u32, height: u32, bgra: &[u8], is_browser: bool) -> bool {
+    let (w, h) = (width as usize, height as usize);
+    if w < 3 || h < 3 || w.checked_mul(h).and_then(|n| n.checked_mul(4)) != Some(bgra.len()) {
+        return true;
+    }
+    let clear = |x: usize, y: usize| bgra[(y * w + x) * 4 + 3] < 24;
+    let corners = [(0, 0), (w - 3, 0), (0, h - 3), (w - 3, h - 3)]
+        .into_iter()
+        .filter(|&(x, y)| (0..9).filter(|i| clear(x + i % 3, y + i / 3)).count() >= 7)
+        .count();
+    let mut transparent = 0;
+    for x in 0..w {
+        transparent += clear(x, 0) as usize + clear(x, h - 1) as usize;
+    }
+    for y in 1..h - 1 {
+        transparent += clear(0, y) as usize + clear(w - 1, y) as usize;
+    }
+    let border = 2 * (w + h) - 4;
+    (corners >= 3 && transparent * 100 > 4 * border)
+        || (is_browser && transparent * 100 > 18 * border)
+        || bgra.as_chunks::<4>().0.iter().filter(|p| p[3] < 24).count() * 5 > w * h
+}
 /// Computes aspect-ratio-preserving thumbnail dimensions bounded by `max_dim`
 /// without upscaling smaller images. Returns `None` if any dimension is zero.
 pub(crate) fn compute_thumbnail_dimensions(
@@ -267,7 +332,7 @@ fn post_wake(hwnd: HWND) {
     }
 }
 
-fn send_event(tx: &Sender<AppEvent>, hwnd: HWND, event: AppEvent) -> bool {
+pub(super) fn send_event(tx: &Sender<AppEvent>, hwnd: HWND, event: AppEvent) -> bool {
     if tx.send(event).is_err() {
         return false;
     }
@@ -281,69 +346,67 @@ fn send_worker_msg(tx_cmd: &Arc<Mutex<Sender<WorkerMsg>>>, msg: WorkerMsg) {
     }
 }
 
-fn decode_thumbnail(
-    thumb_ref: &IRandomAccessStreamReference,
-    stop: &AtomicBool,
-) -> Option<(u32, u32, Vec<u8>)> {
-    let stream_op = thumb_ref.OpenReadAsync().ok()?;
-    let stream = wait_async_op(&stream_op, stop, ASYNC_OP_TIMEOUT)?;
-    let decoded = decode_thumbnail_stream(&stream, stop);
+fn thumbnail_bytes(reference: &IRandomAccessStreamReference, stop: &AtomicBool) -> Option<Vec<u8>> {
+    let stream = wait_async_op(&reference.OpenReadAsync().ok()?, stop, ASYNC_OP_TIMEOUT)?;
+    let result = (|| {
+        let size = stream.Size().ok()?;
+        if !(1..=8 * 1024 * 1024).contains(&size) {
+            return None;
+        }
+        let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0).ok()?).ok()?;
+        let op: IAsyncOperation<u32> = reader.LoadAsync(size as u32).ok()?.cast().ok()?;
+        if wait_async_op(&op, stop, ASYNC_OP_TIMEOUT)? as u64 != size {
+            return None;
+        }
+        let mut data = vec![0; size as usize];
+        reader.ReadBytes(&mut data).ok()?;
+        Some(data)
+    })();
     let _ = stream.Close();
-    decoded
+    result
 }
-
-fn decode_thumbnail_stream(
-    stream: &IRandomAccessStreamWithContentType,
-    stop: &AtomicBool,
-) -> Option<(u32, u32, Vec<u8>)> {
-    let ras: IRandomAccessStream = stream.cast().ok()?;
-    let decoder_op = BitmapDecoder::CreateAsync(&ras).ok()?;
-    let decoder = wait_async_op(&decoder_op, stop, ASYNC_OP_TIMEOUT)?;
-
-    let raw_w = decoder.PixelWidth().ok()?;
-    let raw_h = decoder.PixelHeight().ok()?;
-    let (scale_w, scale_h) = compute_thumbnail_dimensions(raw_w, raw_h, MAX_THUMBNAIL_DIM)?;
-
-    let swapped = match (decoder.OrientedPixelWidth(), decoder.OrientedPixelHeight()) {
-        (Ok(ow), Ok(oh)) => ow == raw_h && oh == raw_w && raw_w != raw_h,
-        _ => false,
+/// WIC stream borrows the compressed bytes only until the pixel copy completes.
+pub(super) fn decode_art(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    use windows::Win32::{
+        Graphics::Imaging::*,
+        System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER},
     };
-    let (out_w, out_h) = if swapped {
-        (scale_h, scale_w)
-    } else {
-        (scale_w, scale_h)
-    };
-
-    let transform = BitmapTransform::new().ok()?;
-    if (scale_w, scale_h) != (raw_w, raw_h) {
-        transform.SetScaledWidth(scale_w).ok()?;
-        transform.SetScaledHeight(scale_h).ok()?;
-        transform
-            .SetInterpolationMode(BitmapInterpolationMode::Fant)
+    unsafe {
+        let factory: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let stream = factory.CreateStream().ok()?;
+        stream.InitializeFromMemory(bytes).ok()?;
+        let decoder = factory
+            .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
             .ok()?;
+        let image = decoder.GetFrame(0).ok()?;
+        let (mut w, mut h) = (0, 0);
+        image.GetSize(&mut w, &mut h).ok()?;
+        if w.max(h) > 8192 || w * h > 32_000_000 {
+            return None;
+        }
+        let (w, h) = compute_thumbnail_dimensions(w, h, MAX_THUMBNAIL_DIM)?;
+        let scale = factory.CreateBitmapScaler().ok()?;
+        scale
+            .Initialize(&image, w, h, WICBitmapInterpolationModeFant)
+            .ok()?;
+        let convert = factory.CreateFormatConverter().ok()?;
+        convert
+            .Initialize(
+                &scale,
+                &GUID_WICPixelFormat32bppPBGRA,
+                WICBitmapDitherTypeNone,
+                None,
+                0.,
+                WICBitmapPaletteTypeCustom,
+            )
+            .ok()?;
+        let mut bgra = vec![0; (w * h * 4) as usize];
+        convert
+            .CopyPixels(std::ptr::null(), w * 4, &mut bgra)
+            .ok()?;
+        Some((w, h, bgra))
     }
-
-    let pixel_op = decoder
-        .GetPixelDataTransformedAsync(
-            BitmapPixelFormat::Bgra8,
-            BitmapAlphaMode::Premultiplied,
-            &transform,
-            ExifOrientationMode::RespectExifOrientation,
-            ColorManagementMode::DoNotColorManage,
-        )
-        .ok()?;
-    let pixel_provider = wait_async_op(&pixel_op, stop, ASYNC_OP_TIMEOUT)?;
-
-    let pixel_array = pixel_provider.DetachPixelData().ok()?;
-    let expected_len = (out_w as usize)
-        .checked_mul(out_h as usize)?
-        .checked_mul(4)?;
-    let pixels = pixel_array.as_slice();
-    if pixels.len() != expected_len {
-        return None;
-    }
-
-    Some((out_w, out_h, pixels.to_vec()))
 }
 
 fn read_is_playing(session: &GlobalSystemMediaTransportControlsSession) -> bool {
@@ -445,7 +508,7 @@ impl MediaRuntime {
         // Unregister old session handlers before subscribing to the new session.
         self.session_sub = None;
         self.thumb_cache.clear_session();
-        self.last_state.thumbnail_key = None;
+        // Keep the old state until the empty/new state has actually been sent.
 
         let Some(session) = next_session else {
             return self.emit_if_changed(tx, MediaState::default());
@@ -530,41 +593,59 @@ impl MediaRuntime {
             artist: artist.clone(),
         };
 
-        let should_decode = self.thumb_cache.needs_thumbnail_decode(&identity, true);
-        self.thumb_cache.begin_track(identity.clone());
-        if should_decode {
-            if let Ok(thumb_ref) = props.Thumbnail() {
-                if let Some((width, height, bgra)) = decode_thumbnail(&thumb_ref, stop) {
-                    if stop.load(Ordering::Acquire) {
-                        return false;
-                    }
-                    let key = self.thumb_cache.record_decoded(identity);
-                    if !send_event(
-                        tx,
-                        self.hwnd,
-                        AppEvent::IconLoaded {
-                            path: PathBuf::from(&key),
-                            width,
-                            height,
-                            bgra,
-                        },
-                    ) {
-                        return false;
-                    }
-                } else if stop.load(Ordering::Acquire) {
-                    return false;
-                }
-            }
-        }
-
-        let next = MediaState {
+        let changed = self.thumb_cache.begin(&identity, Instant::now());
+        let mut next = MediaState {
             title: clean(&title),
             artist: clean(&artist),
             timeline: timeline(&session),
             is_playing,
             has_session: true,
-            thumbnail_key: self.thumb_cache.current_key().map(str::to_string),
+            thumbnail_key: self.thumb_cache.current_key.clone(),
         };
+        // Clear the previous frame before opening a potentially slow stream.
+        if changed && !self.emit_if_changed(tx, next.clone()) {
+            return false;
+        }
+        if let Some(bytes) = props
+            .Thumbnail()
+            .ok()
+            .and_then(|r| thumbnail_bytes(&r, stop))
+        {
+            let hash = fnv(&bytes);
+            if self.thumb_cache.needs_decode(hash) {
+                if let Some((width, height, bgra)) = decode_art(&bytes) {
+                    if is_likely_app_icon_impostor(
+                        width,
+                        height,
+                        &bgra,
+                        browser(&identity.source_app_id),
+                    ) || self.thumb_cache.app_hash(&identity.source_app_id)
+                        == Some(icon_fingerprint(width, height, &bgra))
+                    {
+                        self.thumb_cache.rejected = Some(hash);
+                    } else {
+                        let key = self.thumb_cache.record(hash);
+                        if !send_event(
+                            tx,
+                            self.hwnd,
+                            AppEvent::IconLoaded {
+                                path: PathBuf::from(&key),
+                                width,
+                                height,
+                                bgra,
+                            },
+                        ) {
+                            return false;
+                        }
+                        next.thumbnail_key = Some(key);
+                    }
+                }
+            }
+        }
+        if stop.load(Ordering::Acquire) {
+            return false;
+        }
+        next.timeline = timeline(&session);
         self.emit_if_changed(tx, next)
     }
 
@@ -607,15 +688,29 @@ fn run_worker_loop_with_handler<F>(
     tx: Sender<AppEvent>,
     mut on_msg: F,
 ) where
-    F: FnMut(WorkerMsg, &AtomicBool, &Sender<AppEvent>) -> bool,
+    F: FnMut(WorkerMsg, &AtomicBool, &Sender<AppEvent>) -> (bool, Option<Instant>),
 {
-    while let Ok(msg) = rx_cmd.recv() {
+    let mut timeout: Option<Instant> = None;
+    loop {
+        let msg = if let Some(deadline) = timeout {
+            match rx_cmd.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(m) => m,
+                Err(mpsc::RecvTimeoutError::Timeout) => WorkerMsg::RefreshProperties,
+                Err(_) => return,
+            }
+        } else if let Ok(msg) = rx_cmd.recv() {
+            msg
+        } else {
+            return;
+        };
         if stop.load(Ordering::Acquire) || matches!(msg, WorkerMsg::Shutdown) {
             return;
         }
-        if !on_msg(msg, &stop, &tx) {
+        let (cont, next) = on_msg(msg, &stop, &tx);
+        if !cont {
             return;
         }
+        timeout = next
     }
 }
 
@@ -678,15 +773,31 @@ fn run_media_thread(
         return;
     }
 
-    run_worker_loop_with_handler(rx_cmd, stop, tx, |msg, stop, tx| match msg {
-        WorkerMsg::RefreshSession => runtime.refresh_session(&tx_cmd, stop, tx),
-        WorkerMsg::RefreshProperties => runtime.refresh_properties(stop, tx),
-        WorkerMsg::RefreshPlayback => runtime.refresh_playback(stop, tx),
-        WorkerMsg::Command(cmd) => {
-            runtime.send_command(cmd);
-            true
+    run_worker_loop_with_handler(rx_cmd, stop, tx, |msg, stop, tx| {
+        if matches!(
+            msg,
+            WorkerMsg::RefreshProperties | WorkerMsg::RefreshSession
+        ) {
+            while runtime
+                .thumb_cache
+                .retries
+                .front()
+                .is_some_and(|&d| d <= Instant::now())
+            {
+                runtime.thumb_cache.retries.pop_front();
+            }
         }
-        WorkerMsg::Shutdown => false,
+        let cont = match msg {
+            WorkerMsg::RefreshSession => runtime.refresh_session(&tx_cmd, stop, tx),
+            WorkerMsg::RefreshProperties => runtime.refresh_properties(stop, tx),
+            WorkerMsg::RefreshPlayback => runtime.refresh_playback(stop, tx),
+            WorkerMsg::Command(cmd) => {
+                runtime.send_command(cmd);
+                true
+            }
+            WorkerMsg::Shutdown => false,
+        };
+        (cont, runtime.thumb_cache.retries.front().copied())
     });
 }
 
@@ -803,6 +914,10 @@ fn browser_identity(value: &str) -> bool {
         "microsoft edge",
         "edge",
         "chromium",
+        "arc",
+        "waterfox",
+        "floorp",
+        "zen browser",
         "opera",
         "vivaldi",
         "youtube music",
@@ -832,8 +947,8 @@ fn browser_identity(value: &str) -> bool {
 fn timeline(session: &GlobalSystemMediaTransportControlsSession) -> Option<(u64, u64)> {
     let p = session.GetTimelineProperties().ok()?;
     let start = p.StartTime().ok()?.Duration;
-    let duration = p.EndTime().ok()?.Duration.checked_sub(start)? / 10_000_000;
-    if !(1..=604800).contains(&duration) {
+    let duration = p.EndTime().ok()?.Duration.checked_sub(start)? / 10_000;
+    if !(1..=604800000).contains(&duration) {
         return None;
     }
     let mut ticks = p.Position().ok()?.Duration.saturating_sub(start);
@@ -846,7 +961,7 @@ fn timeline(session: &GlobalSystemMediaTransportControlsSession) -> Option<(u64,
                 / 100
                 + 116444736000000000;
             let delta = current.saturating_sub(updated.UniversalTime);
-            if (0..=duration * 10_000_000).contains(&delta) {
+            if (0..=duration * 10_000).contains(&delta) {
                 let rate = session
                     .GetPlaybackInfo()
                     .and_then(|info| info.PlaybackRate())
@@ -856,10 +971,7 @@ fn timeline(session: &GlobalSystemMediaTransportControlsSession) -> Option<(u64,
             }
         }
     }
-    Some((
-        (ticks / 10_000_000).clamp(0, duration) as u64,
-        duration as u64,
-    ))
+    Some(((ticks / 10_000).clamp(0, duration) as u64, duration as u64))
 }
 #[cfg(test)]
 mod tests {
@@ -887,39 +999,88 @@ mod tests {
     }
 
     #[test]
-    fn track_thumbnail_cache_reuses_key_for_same_track_and_bumps_on_change() {
-        let mut cache = TrackThumbnailCache::default();
-        let track_a = TrackIdentity {
-            source_app_id: "Spotify.exe".to_string(),
-            title: "Song A".to_string(),
-            artist: "Artist A".to_string(),
+    fn changed_bytes_win_and_stale_bytes_get_only_two_retries() {
+        let mut c = TrackThumbnailCache::default();
+        let mut track = TrackIdentity {
+            source_app_id: "fixture".into(),
+            title: "A".into(),
+            artist: "B".into(),
         };
-        let track_b = TrackIdentity {
-            source_app_id: "Spotify.exe".to_string(),
-            title: "Song B".to_string(),
-            artist: "Artist A".to_string(),
-        };
-
-        assert!(cache.needs_thumbnail_decode(&track_a, true));
-        let key1 = cache.record_decoded(track_a.clone());
-        assert_eq!(key1, "media:thumb:1");
-        assert!(!cache.needs_thumbnail_decode(&track_a, false));
-        assert!(!cache.needs_thumbnail_decode(&track_a, true));
-        assert_eq!(cache.current_key(), Some("media:thumb:1"));
-
-        // Switching to a new track invalidates previous art before decoding finishes.
-        assert!(cache.needs_thumbnail_decode(&track_b, true));
-        cache.begin_track(track_b.clone());
-        assert_eq!(cache.current_key(), None);
-        let key2 = cache.record_decoded(track_b.clone());
-        assert_eq!(key2, "media:thumb:2");
-
-        // Clearing session clears track and key without resetting sequence counter.
-        cache.clear_session();
-        assert_eq!(cache.current_key(), None);
-        assert!(cache.needs_thumbnail_decode(&track_a, true));
-        let key3 = cache.record_decoded(track_a);
-        assert_eq!(key3, "media:thumb:3");
+        let t = Instant::now();
+        c.begin(&track, t);
+        let a = fnv(b"artwork one");
+        let b = fnv(b"artwork two");
+        c.record(a);
+        assert!(!c.needs_decode(a));
+        assert!(c.needs_decode(b));
+        track.title = "C".into();
+        c.begin(&track, t);
+        assert!(c.current_key.is_none() && !c.needs_decode(a));
+        assert_eq!(c.retries.len(), 2);
+        for ms in [500, 1500] {
+            assert!(!c.begin(&track, t));
+            assert_eq!(c.retries.pop_front(), Some(t + Duration::from_millis(ms)));
+            assert!(!c.needs_decode(a));
+        }
+        assert!(c.retries.is_empty());
+        c.record(b);
+        assert!(!c.needs_decode(b));
+        assert!(!c.needs_decode(a));
+        track.title = "D".into();
+        c.begin(&track, t);
+        c.record(a);
+        assert!(c.retries.is_empty());
+    }
+    #[test]
+    fn icon_corner_and_border_detection_is_independent_of_hue() {
+        for app in [
+            "BRAVE", "Chrome.x", "msedge", "Firefox", "Opera", "Vivaldi", "Arc", "Waterfox", "Zen",
+            "floorp",
+        ] {
+            assert!(browser(app))
+        }
+        let mut image = [0, 90, 255, 255].repeat(32 * 32);
+        let opaque = icon_fingerprint(32, 32, &image);
+        for b in [true, false] {
+            assert!(!is_likely_app_icon_impostor(32, 32, &image, b))
+        }
+        for (x, y) in [(0, 0), (0, 29), (29, 0)] {
+            for i in 0..9 {
+                image[((y + i / 3) * 32 + x + i % 3) * 4 + 3] = 0
+            }
+        }
+        assert_ne!(opaque, icon_fingerprint(32, 32, &image));
+        assert!(is_likely_app_icon_impostor(32, 32, &image, true));
+        assert!(is_likely_app_icon_impostor(32, 32, &image, false));
+        assert!(is_likely_app_icon_impostor(32, 32, &image[..42], false));
+        assert_eq!(fnv(b"hello"), 0xa430d84680aabd0b);
+    }
+    #[test]
+    fn wic_downscales_synthetic_bmp_and_rejects_bad_bytes() {
+        let _guard = ComMtaGuard::init_mta().unwrap();
+        let w = 256_u32;
+        let size = 54 + 3 * w * w;
+        let mut image = vec![0; size as usize];
+        image[..2].copy_from_slice(b"BM");
+        for (offset, value) in [
+            (2, size),
+            (10, 54),
+            (14, 40),
+            (18, w),
+            (22, w),
+            (26, (24 << 16) | 1),
+        ] {
+            image[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        for p in image[54..].as_chunks_mut::<3>().0 {
+            *p = [23, 74, 192];
+        }
+        let (w, h, b) = decode_art(&image).unwrap();
+        assert_eq!((w, h), (128, 128));
+        assert_eq!(&b[..4], &[23, 74, 192, 255]);
+        assert!(!is_likely_app_icon_impostor(w, h, &b, true));
+        assert!(decode_art(&image[..18]).is_none());
+        assert!(decode_art(b"not an image").is_none());
     }
 
     #[test]
@@ -940,23 +1101,28 @@ mod tests {
         tx_cmd.send(WorkerMsg::Shutdown).unwrap();
         tx_cmd.send(WorkerMsg::Command(MediaCommand::Next)).unwrap();
 
-        run_worker_loop_with_handler(rx_cmd, loop_stop, tx_evt, |msg, _stop, tx| match msg {
-            WorkerMsg::RefreshSession
-            | WorkerMsg::RefreshProperties
-            | WorkerMsg::RefreshPlayback => {
-                refreshes += 1;
-                let _ = tx.send(AppEvent::MediaUpdated(MediaState {
-                    title: "T".to_string(),
-                    has_session: true,
-                    ..MediaState::default()
-                }));
-                true
-            }
-            WorkerMsg::Command(cmd) => {
-                handled_cmds.push(cmd);
-                true
-            }
-            WorkerMsg::Shutdown => false,
+        run_worker_loop_with_handler(rx_cmd, loop_stop, tx_evt, |msg, _stop, tx| {
+            (
+                match msg {
+                    WorkerMsg::RefreshSession
+                    | WorkerMsg::RefreshProperties
+                    | WorkerMsg::RefreshPlayback => {
+                        refreshes += 1;
+                        let _ = tx.send(AppEvent::MediaUpdated(MediaState {
+                            title: "T".to_string(),
+                            has_session: true,
+                            ..MediaState::default()
+                        }));
+                        true
+                    }
+                    WorkerMsg::Command(cmd) => {
+                        handled_cmds.push(cmd);
+                        true
+                    }
+                    WorkerMsg::Shutdown => false,
+                },
+                None,
+            )
         });
 
         assert_eq!(refreshes, 2);

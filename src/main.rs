@@ -7,6 +7,7 @@ use kubost::{
     },
     platform::{
         drag_drop::{register_drop_target, start_file_drag_out, DropTargetGuard},
+        enrichment::Enrichment,
         icons::IconWorker,
         media::MediaWorker,
         system::{self, MonitorWatch, Status, MONITOR_CHANGED},
@@ -70,6 +71,8 @@ struct App {
     drop_target: DropTargetGuard,
     icons: IconWorker,
     media: MediaWorker,
+    enrichment: Enrichment,
+    native: kubost::core::state::MediaState,
     watch: MonitorWatch,
     tray: Option<TrayIcon>,
     prefs: Option<ControlPanel>,
@@ -84,6 +87,15 @@ struct App {
     exit: bool,
 }
 impl App {
+    fn refresh_monitor(&mut self) {
+        let panel = self
+            .prefs
+            .as_ref()
+            .map_or(HWND::default(), |p| p.window.hwnd);
+        self.r.state.window_state =
+            system::primary_state([self.r.window.hwnd, panel], self.r.state.window_state);
+        self.r.state.next = 0;
+    }
     fn cancel_press(&mut self) {
         if self.pressed.take().is_some() {
             unsafe {
@@ -119,8 +131,43 @@ impl App {
                 width,
                 height,
                 bgra,
-            } => self.r.upload(path, width, height, bgra)?,
-            AppEvent::MediaUpdated(m) => {
+            } => {
+                let web = path
+                    .to_str()
+                    .and_then(|p| p.strip_prefix("media:thumb:web:"))
+                    .and_then(|s| s.parse::<u64>().ok());
+                if let Some(id) = web {
+                    if self.enrichment.accepts(id)
+                        && self.native.thumbnail_key.is_none()
+                        && self.r.state.config.online_album_art
+                    {
+                        self.r.upload(path.clone(), width, height, bgra)?;
+                        self.r.cover(path.to_str().map(str::to_owned));
+                    }
+                } else {
+                    self.r.upload(path, width, height, bgra)?;
+                }
+            }
+            AppEvent::LyricsLoaded { id, lines } => {
+                if self.enrichment.accepts(id) && self.r.state.config.show_synced_lyrics {
+                    self.r.state.lyrics.lines = lines;
+                    self.r.state.next = 0;
+                }
+            }
+            AppEvent::MediaUpdated(mut m) => {
+                self.enrichment.sync(&m, &self.r.state.config);
+                self.native = m.clone();
+                if m.thumbnail_key.is_none()
+                    && (&self.r.media.title, &self.r.media.artist) == (&m.title, &m.artist)
+                    && self
+                        .r
+                        .media
+                        .thumbnail_key
+                        .as_deref()
+                        .is_some_and(|k| k.starts_with("media:thumb:web:"))
+                {
+                    m.thumbnail_key.clone_from(&self.r.media.thumbnail_key);
+                }
                 let old = &self.r.media;
                 if (m.has_session, m.is_playing, &m.title, &m.artist)
                     != (old.has_session, old.is_playing, &old.title, &old.artist)
@@ -149,7 +196,7 @@ impl App {
                 self.icons
                     .request_icons(added.iter().map(|e| e.path.clone()).collect());
                 self.r.shelf.scroll(isize::MAX);
-                self.r.state.drag(false, now);
+                self.r.state.dropped(now);
                 self.save_shelf();
             }
         }
@@ -165,6 +212,20 @@ impl App {
         }
     }
     fn sync_config(&mut self, save: bool) -> Result<()> {
+        self.enrichment.sync(&self.native, &self.r.state.config);
+        if !self.r.state.config.show_synced_lyrics {
+            self.r.state.lyrics.lines = Default::default();
+        }
+        if !self.r.state.config.online_album_art
+            && self
+                .r
+                .media
+                .thumbnail_key
+                .as_deref()
+                .is_some_and(|k| k.starts_with("media:thumb:web:"))
+        {
+            self.r.cover(None);
+        }
         let cfg = &self.r.state.config;
         if save {
             if let Err(e) = cfg.save(&self.dir) {
@@ -404,7 +465,7 @@ impl App {
             window::DISPLAY => {
                 self.r.window.place(self.r.scale)?;
                 self.sync_config(false)?;
-                self.r.state.fullscreen = system::detect_primary_fullscreen(m.hwnd);
+                self.refresh_monitor();
             }
             window::THEME => {
                 if let Some(t) = &mut self.tray {
@@ -413,7 +474,7 @@ impl App {
             }
             MONITOR_CHANGED => {
                 self.watch.refresh();
-                self.r.state.fullscreen = system::detect_primary_fullscreen(m.hwnd);
+                self.refresh_monitor();
             }
             TRAY_ACTION => match m.lParam.0 as u32 & 0xffff {
                 WM_LBUTTONUP => self.command(TrayCommand::ToggleVisible)?,
@@ -462,7 +523,7 @@ impl App {
             }
         }
         if self.watch.fallback_needed() {
-            self.r.state.fullscreen = system::detect_primary_fullscreen(self.r.window.hwnd);
+            self.refresh_monitor();
             due = due.min(now + 1000);
         }
         let hidden = self.r.state.hidden();
@@ -545,11 +606,13 @@ fn run() -> Result<()> {
     let (tx, rx) = mpsc::channel();
     let icons = IconWorker::spawn(hwnd, tx.clone());
     icons.request_icons(r.shelf.entries.iter().map(|e| e.path.clone()).collect());
-    r.state.fullscreen = system::detect_primary_fullscreen(hwnd);
+    r.state.window_state = system::primary_state([hwnd, HWND::default()], Default::default());
     let mut app = App {
         drop_target: register_drop_target(hwnd, tx.clone())?,
         icons,
-        media: MediaWorker::spawn(hwnd, tx),
+        media: MediaWorker::spawn(hwnd, tx.clone()),
+        enrichment: Enrichment::spawn(hwnd, tx, &dir),
+        native: Default::default(),
         watch: MonitorWatch::new(hwnd),
         tray: TrayIcon::create(hwnd).ok(),
         prefs: None,

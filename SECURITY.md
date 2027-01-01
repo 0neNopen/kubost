@@ -6,7 +6,7 @@ Include the affected version, Windows build, impact, reproduction steps with dis
 
 ## Local trust boundaries
 
-Kubost runs in the interactive user session. It observes the last input timestamp and foreground window geometry. It does not record keys or pointer history. Media metadata and decoded thumbnails stay in memory.
+Kubost runs in the interactive user session. It observes the last input timestamp and primary window geometry. It does not record keys or pointer history. Windows media controls work locally. Online album art fallback is enabled by default. Synced lyrics are opt-in. See [Music and privacy](README.md#music-and-privacy) for the metadata sent to each provider. Switch both features off to disable requests. Treat the lyric and artwork caches as private listening history. Their hashed filenames are not encryption.
 
 The shelf JSON contains full paths in plain text. Treat it as private. Opening a card asks the Windows Shell to use the associated application. Only open files you trust. Dragging out makes paths available to the receiving application. Filesystem paths, thumbnails and associated handlers may cause Windows to contact a file provider independently of Kubost.
 

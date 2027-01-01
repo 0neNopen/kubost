@@ -1,11 +1,18 @@
 # Changelog
 
+## 1.1.0
+
+- Added the Stealth Bezel Sliver and an option to keep the regular notch over maximized windows.
+- Kept time and charge visible during compact music. Added a timed lyric strip and a two-line expanded view. LRCLIB lookups are opt-in.
+- Made Kubo the sole companion, with projected headphones, track-change nods, drifting sleep letters and Shelf reactions. Existing configuration files continue to work.
+- Revalidate local cover bytes and reject stale art and app icons. Added an independently switchable iTunes and Deezer fallback, on by default, and bounded local caches. Both online features use native WinHTTP.
+
 ## 1.0.0
 
 First Kubost release for Windows 11.
 
 - Shaped the Horizon Power Edge into a Beveled Diving Ribbon. Its 2.2 DIP core tapers to zero at both tips. Charging sweeps and warning pulses stay inside the curved fill. The compact clock and expanded header omit percentage text. Five fractional ticks show charge in the header.
-- Introduced **Kubo**, the living cube in Prism. Projected face visors blink, glance and smile under a glass crown. Kubo hops through a quarter turn and settles into breathing sleep after three minutes. The SVG, seven Windows icon sizes, adaptive tray glyph, Control Panel and live preview share the same mark. Prism, Orbit and Silk use brief, scheduled motion. Minimal keeps the clock in view.
+- Introduced **Kubo**, the living cube. Projected face visors blink, glance and smile under a glass crown. Kubo hops through a quarter turn and settles into breathing sleep after three minutes. The SVG, seven Windows icon sizes, adaptive tray glyph, Control Panel and live preview share the same mark. Motion uses brief scheduled bursts.
 - Preserved existing delay, scale and other preferences when loading previous idle preset names.
 - Added a native media player with Windows session controls, filtered metadata, artwork color and optional timeline.
 - Added a persistent two-way OLE shelf with four visible cards, background Shell images and guarded clearing. Select all or Ctrl+click individual cards to drag or remove a group.

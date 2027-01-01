@@ -28,4 +28,8 @@ pub enum AppEvent {
         bgra: Vec<u8>,
     },
     MediaUpdated(MediaState),
+    LyricsLoaded {
+        id: u64,
+        lines: super::lyrics::Lyrics,
+    },
 }

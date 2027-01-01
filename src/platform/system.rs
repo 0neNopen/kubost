@@ -81,91 +81,162 @@ fn is_desktop_shell_class(class_name: &str) -> bool {
         .any(|shell| class_name.eq_ignore_ascii_case(shell))
 }
 
-pub fn detect_primary_fullscreen(own_hwnd: HWND) -> bool {
-    let fg = unsafe { GetForegroundWindow() };
-    if fg.0.is_null() {
-        return false;
-    }
-    let is_own = !own_hwnd.0.is_null() && fg == own_hwnd;
-    let is_visible = unsafe { IsWindowVisible(fg) }.as_bool();
-    if is_own || !is_visible || unsafe { IsIconic(fg) }.as_bool() {
-        return false;
-    }
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrimaryWindowState {
+    #[default]
+    Normal,
+    Maximized,
+    Fullscreen,
+}
+use PrimaryWindowState::*;
 
-    let primary_mon = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
-    let fg_mon = unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) };
-    if fg_mon != primary_mon {
-        return false;
+#[derive(Default)]
+struct Candidate {
+    bounds: (i32, i32, i32, i32),
+    style: u32,
+    zoomed: bool,
+    visible: bool,
+    iconic: bool,
+    cloaked: bool,
+    primary: bool,
+}
+impl Candidate {
+    fn classify(
+        &self,
+        class: &str,
+        monitor: (i32, i32, i32, i32),
+        active: bool,
+        d3d: bool,
+    ) -> PrimaryWindowState {
+        if !self.primary
+            || !self.visible
+            || self.iconic
+            || self.cloaked
+            || is_desktop_shell_class(class)
+        {
+            return Normal;
+        }
+        let (l, t, r, b) = self.bounds;
+        let (x, y, right, _) = monitor;
+        let mid = x + (right - x) / 2;
+        if is_decorated_maximized_window(self.zoomed, self.style) {
+            if active || (t <= y + 16 && b > y && l <= mid && r > mid) {
+                return Maximized;
+            }
+        } else if active
+            && should_hide_for_fullscreen_state(
+                is_window_fullscreen_candidate(class, self.bounds, monitor, false, true),
+                false,
+                self.style,
+                d3d,
+            )
+        {
+            return Fullscreen;
+        }
+        Normal
     }
-
-    let mut mi = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    if !unsafe { GetMonitorInfoW(primary_mon, &mut mi) }.as_bool() {
-        return false;
+}
+struct Search {
+    own: [HWND; 2],
+    monitor: windows::Win32::Graphics::Gdi::HMONITOR,
+    bounds: (i32, i32, i32, i32),
+    state: PrimaryWindowState,
+}
+impl Search {
+    fn inspect(&self, h: HWND, active: bool) -> PrimaryWindowState {
+        unsafe {
+            if self.own.contains(&h)
+                || !IsWindowVisible(h).as_bool()
+                || IsIconic(h).as_bool()
+                || MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) != self.monitor
+            {
+                return Normal;
+            }
+            let style = GetWindowLongPtrW(h, GWL_STYLE) as u32;
+            let zoomed = IsZoomed(h).as_bool();
+            if !active && !is_decorated_maximized_window(zoomed, style) {
+                return Normal;
+            }
+            let mut buf = [0u16; 256];
+            let n = GetClassNameW(h, &mut buf);
+            if n <= 0 {
+                return Normal;
+            }
+            let mut cloak = 0u32;
+            let _ = DwmGetWindowAttribute(
+                h,
+                windows::Win32::Graphics::Dwm::DWMWA_CLOAKED,
+                (&mut cloak as *mut u32).cast(),
+                4,
+            );
+            let mut r = RECT::default();
+            if DwmGetWindowAttribute(
+                h,
+                DWMWA_EXTENDED_FRAME_BOUNDS,
+                (&mut r as *mut RECT).cast::<c_void>(),
+                size_of::<RECT>() as u32,
+            )
+            .is_err()
+                && GetWindowRect(h, &mut r).is_err()
+            {
+                return Normal;
+            }
+            let info = Candidate {
+                bounds: (r.left, r.top, r.right, r.bottom),
+                style,
+                zoomed,
+                primary: true,
+                visible: true,
+                iconic: false,
+                cloaked: cloak != 0,
+            };
+            info.classify(
+                &String::from_utf16_lossy(&buf[..n as usize]),
+                self.bounds,
+                active,
+                active
+                    && style & WS_CAPTION.0 != WS_CAPTION.0
+                    && matches!(
+                        SHQueryUserNotificationState(),
+                        Ok(QUNS_RUNNING_D3D_FULL_SCREEN)
+                    ),
+            )
+        }
     }
-    let primary_rect = (
-        mi.rcMonitor.left,
-        mi.rcMonitor.top,
-        mi.rcMonitor.right,
-        mi.rcMonitor.bottom,
-    );
-
-    let mut class_buf = [0u16; 256];
-    let len = unsafe { GetClassNameW(fg, &mut class_buf) };
-    if len <= 0 {
-        return false;
+}
+unsafe extern "system" fn visit(h: HWND, ctx: LPARAM) -> windows::core::BOOL {
+    // EnumWindows invokes this synchronously on the calling thread.
+    let search = &mut *(ctx.0 as *mut Search);
+    search.state = search.inspect(h, false);
+    (search.state == Normal).into()
+}
+pub fn primary_state(own: [HWND; 2], previous: PrimaryWindowState) -> PrimaryWindowState {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if !fg.0.is_null() && own.contains(&fg) {
+            return previous;
+        }
+        let monitor = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+        let mut mi = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut mi).as_bool() {
+            return previous;
+        }
+        let r = mi.rcMonitor;
+        let mut search = Search {
+            own,
+            monitor,
+            bounds: (r.left, r.top, r.right, r.bottom),
+            state: Normal,
+        };
+        search.state = search.inspect(fg, true);
+        if search.state == Normal {
+            let _ = EnumWindows(Some(visit), LPARAM((&mut search as *mut Search) as isize));
+        }
+        search.state
     }
-    let class_name = String::from_utf16_lossy(&class_buf[..len as usize]);
-    if is_desktop_shell_class(&class_name) {
-        return false;
-    }
-
-    let style = unsafe { GetWindowLongPtrW(fg, GWL_STYLE) } as u32;
-    let is_zoomed = unsafe { IsZoomed(fg) }.as_bool();
-    let is_decorated_maximized = is_decorated_maximized_window(is_zoomed, style);
-    if is_decorated_maximized {
-        return false;
-    }
-
-    let mut win_rect = RECT::default();
-    let dwm_ok = unsafe {
-        DwmGetWindowAttribute(
-            fg,
-            DWMWA_EXTENDED_FRAME_BOUNDS,
-            (&mut win_rect as *mut RECT).cast::<c_void>(),
-            size_of::<RECT>() as u32,
-        )
-    }
-    .is_ok();
-    if !dwm_ok && unsafe { GetWindowRect(fg, &mut win_rect) }.is_err() {
-        return false;
-    }
-
-    let rect_covers = is_window_fullscreen_candidate(
-        &class_name,
-        (win_rect.left, win_rect.top, win_rect.right, win_rect.bottom),
-        primary_rect,
-        is_own,
-        is_visible,
-    );
-    if rect_covers {
-        return true;
-    }
-
-    let is_borderless = (style & WS_CAPTION.0) != WS_CAPTION.0;
-    let quns_d3d_fullscreen = is_borderless
-        && matches!(
-            unsafe { SHQueryUserNotificationState() },
-            Ok(QUNS_RUNNING_D3D_FULL_SCREEN)
-        );
-    should_hide_for_fullscreen_state(
-        rect_covers,
-        is_decorated_maximized,
-        style,
-        quns_d3d_fullscreen,
-    )
 }
 
 #[cfg(test)]
@@ -313,6 +384,42 @@ mod tests {
     }
 
     #[test]
+    fn maximized_covers_the_strip_only_on_the_visible_primary_desktop() {
+        let m = (0, 0, 1920, 1080);
+        let mut c = Candidate {
+            bounds: m,
+            style: WS_CAPTION.0,
+            zoomed: true,
+            visible: true,
+            primary: true,
+            ..Default::default()
+        };
+        for active in [true, false] {
+            assert_eq!(c.classify("Editor", m, active, true), Maximized)
+        }
+        for name in DESKTOP_SHELL_CLASSES {
+            assert_eq!(c.classify(name, m, true, true), Normal)
+        }
+        c.bounds.1 = 17;
+        assert_eq!(c.classify("Editor", m, false, false), Normal);
+        c.bounds.1 = 16;
+        assert_eq!(c.classify("Editor", m, false, false), Maximized);
+        c.bounds.2 = 890;
+        assert_eq!(c.classify("Editor", m, false, false), Normal);
+        c.bounds = m;
+        c.style = 0;
+        assert_eq!(c.classify("Game", m, true, false), Fullscreen);
+        assert_eq!(c.classify("Game", m, false, false), Normal);
+        c.style = WS_CAPTION.0;
+        for i in 0..4 {
+            c.cloaked = i == 0;
+            c.iconic = i == 1;
+            c.visible = i != 2;
+            c.primary = i != 3;
+            assert_eq!(c.classify("Editor", m, true, true), Normal);
+        }
+    }
+    #[test]
     fn parse_battery_status_guards_unknown_255_and_no_battery_128() {
         // Unknown BatteryFlag (255) must NOT trigger charging bit (8).
         assert_eq!(parse_battery_status(80, 0, 255), (Some(80), false));
@@ -375,6 +482,12 @@ impl Status {
             60000 - local.wSecond as u64 * 1000 - local.wMilliseconds as u64,
         )
     }
+    pub fn night(&self) -> bool {
+        matches!(
+            self.clock.get(..2).and_then(|h| h.parse::<u8>().ok()),
+            Some(23 | 0..=4)
+        )
+    }
     pub fn tone(&self) -> crate::core::power::Tone {
         crate::core::power::Tone::for_level(self.battery.unwrap_or(50), self.charging)
     }
@@ -393,78 +506,65 @@ unsafe extern "system" fn changed(
     _: u32,
     _: u32,
 ) {
-    if event == EVENT_SYSTEM_FOREGROUND || (obj == 0 && hwnd == GetForegroundWindow()) {
+    if event == EVENT_SYSTEM_FOREGROUND
+        || (obj == 0
+            && !hwnd.0.is_null()
+            && (event != EVENT_OBJECT_LOCATIONCHANGE
+                || hwnd == GetForegroundWindow()
+                || IsZoomed(hwnd).as_bool()))
+    {
         TARGET.with(|target| {
-            let _ = PostMessageW(Some(target.get()), MONITOR_CHANGED, WPARAM(0), LPARAM(0));
+            let h = target.get();
+            if !h.0.is_null() && !PENDING.replace(true) {
+                let _ = PostMessageW(Some(h), MONITOR_CHANGED, WPARAM(0), LPARAM(0));
+            }
         });
     }
 }
-/// Out-of-context accessibility notifications only. Scope geometry events
-/// to the foreground thread so an unrelated window moving cannot wake us.
-pub struct MonitorWatch {
-    focus: HWINEVENTHOOK,
-    geometry: HWINEVENTHOOK,
-    thread: u32,
-}
+thread_local! {static PENDING:Cell<bool>=const {Cell::new(false)};}
+/// Out-of-context window notifications can affect the strip behind a floating window.
+pub struct MonitorWatch(Vec<HWINEVENTHOOK>);
 impl MonitorWatch {
     pub fn new(hwnd: HWND) -> Self {
         TARGET.with(|t| t.set(hwnd));
-        let focus = unsafe {
-            SetWinEventHook(
-                EVENT_SYSTEM_FOREGROUND,
-                EVENT_SYSTEM_FOREGROUND,
-                None,
-                Some(changed),
-                0,
-                0,
-                WINEVENT_OUTOFCONTEXT,
-            )
-        };
-        let mut watch = Self {
-            focus,
-            geometry: HWINEVENTHOOK::default(),
-            thread: 0,
-        };
-        watch.refresh();
-        watch
-    }
-    pub fn refresh(&mut self) {
-        unsafe {
-            let thread = GetWindowThreadProcessId(GetForegroundWindow(), None);
-            if thread != self.thread {
-                self.thread = thread;
-                if !self.geometry.is_invalid() {
-                    let _ = UnhookWinEvent(self.geometry);
-                }
-                self.geometry = if thread == 0 {
-                    HWINEVENTHOOK::default()
-                } else {
+        let hooks = [
+            (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+            (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
+            (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
+            (EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE),
+            (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
+        ];
+        Self(
+            hooks
+                .into_iter()
+                .map(|(a, b)| unsafe {
                     SetWinEventHook(
-                        EVENT_OBJECT_LOCATIONCHANGE,
-                        EVENT_OBJECT_LOCATIONCHANGE,
+                        a,
+                        b,
                         None,
                         Some(changed),
                         0,
-                        thread,
+                        0,
                         WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
                     )
-                };
-            }
-        }
+                })
+                .collect(),
+        )
+    }
+    pub fn refresh(&self) {
+        PENDING.set(false)
     }
     pub fn fallback_needed(&self) -> bool {
-        self.focus.is_invalid() || self.geometry.is_invalid()
+        self.0.iter().any(|h| h.is_invalid())
     }
 }
 impl Drop for MonitorWatch {
     fn drop(&mut self) {
-        for h in [self.focus, self.geometry] {
-            if !h.is_invalid() {
-                unsafe {
-                    let _ = UnhookWinEvent(h);
-                }
+        for h in self.0.drain(..).filter(|h| !h.is_invalid()) {
+            unsafe {
+                let _ = UnhookWinEvent(h);
             }
         }
-        TARGET.with(|t| t.set(HWND::default()))
+        TARGET.with(|t| t.set(HWND::default()));
     }
 }

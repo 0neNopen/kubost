@@ -1,10 +1,11 @@
 //! The UI owns one state machine. All times are monotonic milliseconds.
+use super::lyrics::{Cue, Sync};
 use super::{
     color::{mix, Rgb, NEUTRAL},
     motif::{self, Pose, Scheduler},
     power::{Effect, Power},
 };
-use crate::config::{Config, IdleStyle};
+use crate::{config::Config, platform::system::PrimaryWindowState};
 
 pub const BOOT: u64 = 1350;
 pub const NEVER: u64 = u64::MAX;
@@ -15,6 +16,7 @@ pub struct MediaState {
     pub is_playing: bool,
     pub has_session: bool,
     pub thumbnail_key: Option<String>,
+    /// Position and duration in milliseconds, sampled on receipt.
     pub timeline: Option<(u64, u64)>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -30,6 +32,7 @@ pub enum Mode {
     Idle,
     DeepIdle,
     Media,
+    Sliver,
     Expanded(Tab),
     Hidden,
 }
@@ -40,7 +43,11 @@ pub struct Frame {
     pub slide: f32,
     pub panel: f32,
     pub companion: f32,
-    pub style: IdleStyle,
+    pub slim: f32,
+    pub strip: f32,
+    pub band: f32,
+    pub cue: Cue,
+    pub shelf_pose: Option<Pose>,
     pub sleep: f32,
     pub pose: Pose,
     pub sweep: f32,
@@ -91,7 +98,15 @@ pub struct State {
     pub mode: Mode,
     pub tab: Tab,
     pub dragging: bool,
-    pub fullscreen: bool,
+    pub window_state: PrimaryWindowState,
+    pub lyrics: Sync,
+    pub night: bool,
+    slim: Spring,
+    strip: Spring,
+    band: Spring,
+    phones: Spring,
+    nod: Option<u64>,
+    drop_at: Option<u64>,
     pub visible: bool,
     pub playing: bool,
     pub accent: Rgb,
@@ -126,7 +141,15 @@ impl State {
             mode: Mode::Boot,
             tab: Tab::Shelf,
             dragging: false,
-            fullscreen: false,
+            window_state: PrimaryWindowState::Normal,
+            lyrics: Sync::default(),
+            night: false,
+            slim: zero,
+            strip: zero,
+            band: zero,
+            phones: zero,
+            nod: None,
+            drop_at: None,
             visible: true,
             playing: false,
             accent: NEUTRAL,
@@ -140,7 +163,7 @@ impl State {
             scheduler: Scheduler::new(seed),
             show: Spring::new(1.),
             wide: zero,
-            companion: Spring::new(flag(config.idle_style != IdleStyle::Minimal)),
+            companion: Spring::new(1.),
             sleep: zero,
             media: zero,
             bars: zero,
@@ -183,6 +206,7 @@ impl State {
         self.leave = NEVER;
     }
     pub fn close(&mut self) {
+        self.drop_at = None;
         self.expanded = false;
         self.dragging = false;
         self.hover = false;
@@ -192,13 +216,25 @@ impl State {
     pub fn drag(&mut self, active: bool, now: u64) {
         self.dragging = active;
         if active {
+            self.drop_at = None;
             self.open(Tab::Shelf)
         } else {
             self.leave(now)
         }
     }
+    pub fn dropped(&mut self, now: u64) {
+        self.drag(false, now);
+        self.drop_at = Some(now);
+        self.leave = now + 750;
+    }
+    pub fn new_track(&mut self, now: u64) {
+        self.nod = (self.phones.to > 0. && self.mode == Mode::Media).then_some(now);
+        self.lyrics = Sync::default();
+    }
     pub fn hidden(&self) -> bool {
-        !self.visible || (self.fullscreen && self.config.hide_in_fullscreen)
+        !self.visible
+            || (self.window_state == PrimaryWindowState::Fullscreen
+                && self.config.hide_in_fullscreen)
     }
     pub fn step(&mut self, now: u64, idle_ms: u64) -> Frame {
         let delay = self.config.idle_delay_secs as u64 * 1000;
@@ -209,20 +245,26 @@ impl State {
         } else if now >= self.leave {
             self.close()
         }
+        let slim = self.window_state == PrimaryWindowState::Maximized
+            && self.config.shrink_on_maximized
+            && !self.expanded
+            && !self.dragging;
+        let media_slot = self.playing || now < self.hold;
+        let still = !self.hover && idle_ms >= delay;
         let mode = if self.hidden() {
             Mode::Hidden
         } else if self.expanded {
             Mode::Expanded(self.tab)
+        } else if slim {
+            Mode::Sliver
         } else if now < BOOT {
             Mode::Boot
-        } else if self.playing || now < self.hold {
+        } else if media_slot {
             Mode::Media
-        } else if !self.hover && idle_ms >= delay {
-            match self.config.idle_style {
-                IdleStyle::Minimal => Mode::Active,
-                IdleStyle::Prism if idle_ms >= 180_000 => Mode::DeepIdle,
-                _ => Mode::Idle,
-            }
+        } else if still && idle_ms >= 180000 {
+            Mode::DeepIdle
+        } else if still {
+            Mode::Idle
         } else {
             Mode::Active
         };
@@ -233,20 +275,45 @@ impl State {
                 .show
                 .drive(flag(mode != Mode::Hidden), now, 360, &mut due);
         let panel = self.wide.drive(flag(self.expanded), now, 410, &mut due);
-        let style = self.config.idle_style;
+        let slim = self
+            .slim
+            .drive(flag(mode == Mode::Sliver), now, 350, &mut due);
+        // Turning off auto-slim keeps the clock over maximized title bars.
+        // Only the expanded player may show lyrics there.
+        let compact_music =
+            mode == Mode::Media && self.window_state != PrimaryWindowState::Maximized;
+        let (cue, change) = self.lyrics.sample(
+            now,
+            self.playing,
+            self.config.show_synced_lyrics && (compact_music || mode == Mode::Expanded(Tab::Music)),
+        );
+        due = due.min(change);
+        let lyrics = compact_music && cue.current.is_some();
+        let strip = self.strip.drive(flag(lyrics), now, 330, &mut due);
+        let band = self.band.drive(
+            flag(
+                mode == Mode::Expanded(Tab::Music) && (cue.current.is_some() || cue.next.is_some()),
+            ),
+            now,
+            330,
+            &mut due,
+        );
+        let listening = compact_music && self.playing && !lyrics && still;
         let resting = matches!(mode, Mode::Idle | Mode::DeepIdle);
         let sleep = self
             .sleep
             .drive(flag(mode == Mode::DeepIdle), now, 430, &mut due);
-        let wake = mode == Mode::Boot
-            && style != IdleStyle::Minimal
-            && (now < BOOT - 220 || (idle_ms >= delay && !self.playing));
-        let companion = self
-            .companion
-            .drive(flag(resting || wake), now, 220, &mut due);
-        let media = self
-            .media
-            .drive(flag(mode == Mode::Media), now, 320, &mut due);
+        let wake = mode == Mode::Boot && (now < BOOT - 220 || (still && !self.playing));
+        let companion =
+            self.companion
+                .drive(flag(resting || wake || listening), now, 220, &mut due);
+        let phones = self.phones.drive(flag(listening), now, 220, &mut due);
+        let media = self.media.drive(
+            flag(mode == Mode::Media || (mode == Mode::Sliver && self.playing)),
+            now,
+            320,
+            &mut due,
+        );
         let bars = self.bars.drive(flag(self.playing), now, 270, &mut due);
         let dynamic = self.config.dynamic_album_color && self.playing && self.accent != NEUTRAL;
         let target = if dynamic { self.accent } else { NEUTRAL };
@@ -254,31 +321,68 @@ impl State {
         let wash = self.wash.drive(flag(dynamic), now, 480, &mut due);
         let mut pose = Pose::default();
         if resting {
-            let (current, deadline) = self.scheduler.sample(now, style, mode == Mode::DeepIdle);
+            let (current, deadline) =
+                self.scheduler
+                    .sample(now, mode == Mode::DeepIdle, self.night);
             due = due.min(deadline);
             pose = current;
         } else {
             self.scheduler.reset();
         }
+        let moving_bars = mode == Mode::Media && self.playing && !lyrics;
+        if now < BOOT {
+            due = due.min(now + 16);
+        }
         match mode {
-            Mode::Boot => {
-                due = due.min(now + 16);
-                pose = motif::boot(now, style);
-            }
-            Mode::Media if self.playing => due = due.min(now + 16),
-            Mode::Media => due = due.min(self.hold),
-            Mode::Active if self.config.idle_style != IdleStyle::Minimal && !self.hover => {
-                due = due.min(now + delay.saturating_sub(idle_ms))
-            }
+            Mode::Boot => pose = motif::boot(now),
+            Mode::Media if moving_bars => due = due.min(now + 16),
+            Mode::Media if !self.playing => due = due.min(self.hold),
+            Mode::Active if !self.hover => due = due.min(now + delay.saturating_sub(idle_ms)),
             _ => {}
         }
+        if listening {
+            pose.listen(now, self.nod)
+        }
+        pose.headphones = phones;
         let (power, deadline) = self.power.sample(
             now,
-            self.config.power_animations && (mode == Mode::Active || resting) && media == 0.,
+            self.config.power_animations
+                && (matches!(mode, Mode::Active | Mode::Media | Mode::Sliver) || resting),
         );
         due = due.min(deadline);
-        if style == IdleStyle::Prism && companion > 0. {
+        if companion > 0. {
             pose.express(self.power.tone(), power, sleep);
+        }
+        let mut shelf_pose = None;
+        if mode == Mode::Expanded(Tab::Shelf) {
+            if self.dragging {
+                shelf_pose = Some(Pose {
+                    curious: 1.,
+                    ..Default::default()
+                });
+            } else if let Some(start) = self.drop_at {
+                let t = now.saturating_sub(start) as f32 / 560.;
+                if t < 1. {
+                    let joy = (std::f32::consts::PI * t).sin();
+                    shelf_pose = Some(Pose {
+                        happy: joy,
+                        hop: joy * 2.,
+                        ..Default::default()
+                    });
+                    due = due.min(now + 16);
+                }
+            }
+        }
+        // A short accent pulse replaces continuous EQ motion on the sliver.
+        let mut pulse = 0.;
+        if mode == Mode::Sliver && self.playing {
+            let phase = now % 7200;
+            if phase < 420 {
+                pulse = (phase as f32 * std::f32::consts::PI / 420.).sin();
+                due = due.min(now + 16)
+            } else {
+                due = due.min(now + 7200 - phase)
+            }
         }
         if slide == 1. && mode == Mode::Hidden {
             due = NEVER;
@@ -290,16 +394,21 @@ impl State {
             since: 0,
         }
         .at(now, 480);
-        let compact = 156.;
-        let w = compact + (208. - compact) * media;
+        let base = 156. + 52. * media + 148. * strip;
+        let w = base + (104. + 14. * media - base) * slim;
         let w = 58. + (w + (416. - w) * panel - 58.) * growth;
-        let h = (32. + 158. * panel) * growth;
+        let compact_h = 32. - 21. * slim;
+        let h = (compact_h + (190. + 34. * band - compact_h) * panel) * growth;
         let sweep = if mode == Mode::Boot && (285..585).contains(&now) {
             (now - 285) as f32 / 300.
         } else {
             -1.
         };
-        let levels = if media > 0. && bars > 0. {
+        let levels = if slim > 0. && !moving_bars {
+            [2. + pulse, 3. + pulse, 2. + pulse]
+        } else if lyrics {
+            [7., 11., 8.]
+        } else if media > 0. && bars > 0. {
             std::array::from_fn(|i| {
                 let t = now as f32 * 0.008;
                 4. + bars * (6. + 4. * (t * (1. + i as f32 * 0.24) + i as f32 * 2.3).sin())
@@ -313,15 +422,17 @@ impl State {
             slide,
             panel,
             companion,
-            style,
+            slim,
+            strip,
+            band,
+            cue,
+            shelf_pose,
             sleep,
             pose,
             sweep,
             // Hand off the lip once the boot sweep has passed. Fade into the
             // first part of expansion, before the header takes over.
-            edge_opacity: motif::smooth((now as f32 - 585.) / 285.)
-                * (1. - 4. * panel).max(0.)
-                * (1. - 4. * media).max(0.),
+            edge_opacity: motif::smooth((now as f32 - 585.) / 285.) * (1. - 4. * panel).max(0.),
             media,
             bars: levels,
             tint: mix(NEUTRAL, tint, wash),
@@ -386,7 +497,7 @@ mod tests {
     #[test]
     fn disabled_power_animation_cancels_events_and_repeats() {
         let mut s = state();
-        s.config.idle_style = IdleStyle::Minimal;
+
         s.step(1500, 0);
         s.battery(2000, Some(10), false);
         s.step(2100, 0);
@@ -401,7 +512,7 @@ mod tests {
         ] {
             s.battery(t, Some(n), plugged);
             assert_eq!(s.step(t, 0).power, Effect::Still);
-            assert_eq!(s.next, NEVER);
+            assert_eq!(s.next, t + 10000);
         }
     }
     #[test]
@@ -437,7 +548,7 @@ mod tests {
         s.step(2000, 200000);
         let f = s.step(2500, 200000);
         assert_eq!(f.w, 208.);
-        assert_eq!(f.edge_opacity, 0.);
+        assert_eq!(f.edge_opacity, 1.);
         assert_eq!(s.mode, Mode::Media);
         assert_eq!(s.next, 2516);
         s.accent = [0.5, 0.8, 0.7];
@@ -458,7 +569,7 @@ mod tests {
         let mut s = state();
         s.open(Tab::Music);
         s.step(2000, 0);
-        s.fullscreen = true;
+        s.window_state = PrimaryWindowState::Fullscreen;
         s.step(2600, 0);
         assert_eq!(s.mode, Mode::Hidden);
         s.playback(2800, true);
@@ -469,7 +580,7 @@ mod tests {
         assert_eq!(s.step(3800, 0).slide, 0.);
         assert_eq!(s.mode, Mode::Media);
         s.visible = false;
-        s.fullscreen = false;
+        s.window_state = PrimaryWindowState::Normal;
         s.step(3900, 0);
         assert_eq!(s.mode, Mode::Hidden);
     }
@@ -489,11 +600,11 @@ mod tests {
     fn interrupting_a_slide_keeps_its_position_and_rearms_motion() {
         let mut s = state();
         s.step(2000, 0);
-        s.fullscreen = true;
+        s.window_state = PrimaryWindowState::Fullscreen;
         s.step(2010, 0);
         let partial = s.step(2100, 0).slide;
         assert!(partial > 0. && partial < 1.);
-        s.fullscreen = false;
+        s.window_state = PrimaryWindowState::Normal;
         let restored = s.step(2100, 0);
         assert!((restored.slide - partial).abs() < 0.00001);
         assert!(s.next <= 2116);
@@ -517,29 +628,83 @@ mod tests {
         assert_eq!(state.mode, Mode::Idle);
     }
     #[test]
-    fn all_presets_require_stillness_and_yield_to_input() {
-        for style in IdleStyle::ALL {
-            let mut s = State::new(
-                Config {
-                    idle_style: style,
-                    ..Config::default()
-                },
-                1,
-            );
-            assert_eq!(s.step(490, 0).companion, flag(style != IdleStyle::Minimal));
-            s.step(1130, 0);
-            s.step(1600, 0);
-            assert_eq!(s.step(11000, 9999).companion, 0.);
-            s.step(11001, 10000);
-            let f = s.step(11501, 10500);
-            assert_eq!(f.companion, flag(style != IdleStyle::Minimal));
-            if style == IdleStyle::Minimal {
-                assert_eq!(s.next, NEVER)
-            }
-            s.step(12000, 0);
-            assert_eq!(s.mode, Mode::Active);
-            assert_eq!(s.step(12250, 250).companion, 0.);
-        }
+    fn sliver_has_no_idle_animation_and_blooms_on_entry() {
+        let mut s = state();
+        s.window_state = PrimaryWindowState::Maximized;
+        s.step(2000, 2000);
+        let f = s.step(2500, 2000);
+        assert_eq!((f.w, f.h, f.companion, s.next), (104., 11., 0., NEVER));
+        assert_eq!(s.step(50000, 50000), f);
+        s.playback(51000, true);
+        s.step(51000, 51000);
+        let f = s.step(52000, 52000);
+        assert_eq!((f.w, f.h, f.edge_opacity), (118., 11., 1.));
+        assert!(s.next > 53000);
+        s.over(53000);
+        s.step(53119, 0);
+        assert_eq!(s.mode, Mode::Sliver);
+        s.step(53120, 0);
+        assert_eq!(s.mode, Mode::Expanded(Tab::Music));
+        assert_eq!(s.step(53600, 0).h, 190.);
+        s.close();
+        s.drag(true, 54000);
+        assert!(s.step(54100, 0).shelf_pose.unwrap().curious > 0.);
+        s.dropped(55000);
+        assert!(s.step(55280, 0).shelf_pose.unwrap().happy > 0.9);
+        s.close();
+        s.config.shrink_on_maximized = false;
+        s.step(56000, 0);
+        assert_eq!(s.step(57000, 0).w, 208.);
+    }
+    #[test]
+    fn maximized_without_shrinking_keeps_clock_and_reserves_lyrics_for_expansion() {
+        let mut s = state();
+        s.window_state = PrimaryWindowState::Maximized;
+        s.config.shrink_on_maximized = false;
+        s.config.show_synced_lyrics = true;
+        s.playback(2000, true);
+        s.step(2000, 12000);
+        assert_eq!(s.step(2500, 12500).pose.headphones, 0.);
+        s.lyrics.lines = super::super::lyrics::Lyrics::parse("[00:00.00]First\n[00:10.20]Next");
+        s.lyrics.timeline = Some((0, 20000));
+        s.lyrics.updated = 2500;
+        s.step(2500, 12500);
+        let f = s.step(3000, 13000);
+        assert_eq!((f.w, f.h, f.companion, f.strip), (208., 32., 0., 0.));
+        assert!(f.cue.current.is_none());
+        s.open(Tab::Music);
+        s.step(3100, 0);
+        let f = s.step(3600, 0);
+        assert_eq!(f.cue.current.as_deref(), Some("First"));
+        assert_eq!(f.h, 224.);
+    }
+    #[test]
+    fn music_headphones_yield_to_work_and_static_lyrics() {
+        let mut s = state();
+        s.playback(2000, true);
+        s.step(2000, 12000);
+        assert_eq!(s.step(2500, 12500).pose.headphones, 1.);
+        s.new_track(2500);
+        assert_eq!(s.step(2610, 12610).pose.nod, 1.);
+        s.step(2700, 0);
+        assert_eq!(s.step(3000, 300).companion, 0.);
+        s.config.show_synced_lyrics = true;
+        s.lyrics.lines = super::super::lyrics::Lyrics::parse("[00:00.00]First\n[00:10.20]Next");
+        s.lyrics.timeline = Some((0, 20000));
+        s.lyrics.updated = 3000;
+        s.step(3000, 11000);
+        let f = s.step(3500, 11500);
+        assert_eq!(
+            (f.w, f.edge_opacity, f.companion, s.next),
+            (356., 1., 0., 13200)
+        );
+        assert_eq!(s.step(10000, 18000), f);
+        s.open(Tab::Music);
+        s.step(10000, 0);
+        assert_eq!(s.step(11000, 0).h, 224.);
+        s.config.show_synced_lyrics = false;
+        s.step(12000, 0);
+        assert_eq!(s.step(12500, 0).h, 190.);
     }
     #[test]
     fn kubo_shares_power_deadlines_and_never_replaces_the_working_clock() {
@@ -577,7 +742,7 @@ mod tests {
     }
 
     #[test]
-    fn power_and_motif_deadlines_coexist_and_are_suppressed_in_media() {
+    fn power_and_motif_deadlines_coexist_and_continue_in_media() {
         let mut s = state();
         s.battery(0, Some(40), false);
         s.step(10000, 10000);
@@ -589,7 +754,7 @@ mod tests {
         assert!(s.next > 12000 && s.next <= 15500);
         s.playback(12000, true);
         s.step(12000, 12000);
-        assert_eq!(s.step(15500, 15500).power, Effect::Still);
+        assert!(matches!(s.step(15500, 15500).power, Effect::Heartbeat(_)));
         s.open(Tab::Music);
         s.step(16000, 0);
         s.step(17000, 0);

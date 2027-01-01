@@ -1,7 +1,8 @@
 //! Isolated verification. No tray, startup key, SMTC sessions, profile store,
 //! foreground observation, desktop capture, or interaction with other apps.
 use kubost::{
-    config::{Config, IdleStyle},
+    config::Config,
+    core::lyrics::Lyrics,
     core::{
         events::AppEvent,
         state::{MediaState, Mode, State, Tab, NEVER},
@@ -10,7 +11,7 @@ use kubost::{
         drag_drop::register_drop_target,
         icons::IconWorker,
         media,
-        system::Status,
+        system::{PrimaryWindowState, Status},
         window::{self, Ole, Window},
     },
     shelf_store::Shelf,
@@ -109,8 +110,12 @@ fn bitmap(path: &Path, bytes: &[u8], width: usize, w: usize, h: usize) -> io::Re
 }
 fn snap(dir: &Path, name: &str, r: &mut Ribbon, ms: u64, idle: u64) -> Outcome {
     let frame = r.state.step(ms, idle);
-    let data = r.snapshot(&frame, true)?;
-    let (w, h) = if frame.panel > 0. {
+    let data = r.snapshot(&frame, ms, true)?;
+    let (w, h) = if frame.band > 0. && frame.panel > 0. {
+        (880, 452)
+    } else if frame.strip > 0. {
+        (776, 96)
+    } else if frame.panel > 0. {
         (880, 384)
     } else {
         (520, 96)
@@ -119,6 +124,8 @@ fn snap(dir: &Path, name: &str, r: &mut Ribbon, ms: u64, idle: u64) -> Outcome {
     // Re-render the identical frame at high DPI, preserving true contour and
     // face coverage. Never scale up raster captures or sample desktop pixels.
     if name.starts_with("kubo-")
+        || name.starts_with("sliver-")
+        || name.starts_with("phones-")
         || matches!(
             name,
             "05-centered-60"
@@ -140,12 +147,15 @@ fn snap(dir: &Path, name: &str, r: &mut Ribbon, ms: u64, idle: u64) -> Outcome {
             drag: false,
         };
         let mut detail = Renderer::new(Default::default(), WIDTH, 38., 6., true)?;
+        if let Some(key) = r.media.thumbnail_key.as_ref() {
+            detail.upload(key.into(), 128, 128, &landscape(128, false))?;
+        }
         let px = detail.draw(true, |c| notch::draw(c, &scene))?;
         bitmap(
             &dir.join(format!("detail-{name}.bmp")),
             &px,
             detail.width as usize,
-            1128,
+            if frame.w > 190. { 1416 } else { 1128 },
             228,
         )?;
     };
@@ -193,27 +203,35 @@ fn captures(dir: &Path) -> Outcome {
     }
     r.set_status(7000, status());
 
-    for (style, still, burst, offset) in [
-        (IdleStyle::Prism, "14-prism", "15-prism-turn", 91),
-        (IdleStyle::Orbit, "16-orbit", "17-orbit-swap", 89),
-        (IdleStyle::Silk, "18-silk", "19-silk-soliton", 175),
+    r.state.window_state = PrimaryWindowState::Maximized;
+    r.state.step(7100, 0);
+    for (t, level, charging, name) in [
+        (7600, 100, true, "sliver-full"),
+        (9100, 60, false, "sliver-60"),
+        (9900, 8, false, "sliver-critical"),
     ] {
-        r.state = State::new(
-            Config {
-                idle_style: style,
-                ..Config::default()
+        r.set_status(
+            t,
+            Status {
+                battery: Some(level),
+                charging,
+                ..status()
             },
-            1,
         );
-        r.state.battery(0, r.status.battery, r.status.charging);
-        r.state.step(1400, 0);
-        r.state.step(10000, 10000);
-        snap(dir, still, &mut r, 10500, 10500)?;
-        let due = r.state.next;
-        r.state.step(due, due);
-        snap(dir, burst, &mut r, due + offset, due + offset)?;
+        snap(dir, name, &mut r, t + 1150, 0)?;
     }
-    r.state.config.idle_style = IdleStyle::Prism;
+    r.state.window_state = PrimaryWindowState::Normal;
+    r.set_status(12000, status());
+    r.state.step(12000, 12000);
+    snap(dir, "14-kubo", &mut r, 12500, 12500)?;
+    r.set_status(
+        13000,
+        Status {
+            clock: "23:18".into(),
+            ..status()
+        },
+    );
+    snap(dir, "kubo-night", &mut r, 13000, 13000)?;
     r.set_status(
         21000,
         Status {
@@ -221,7 +239,7 @@ fn captures(dir: &Path) -> Outcome {
             ..status()
         },
     );
-    snap(dir, "20-prism-low", &mut r, 21120, 21120)?;
+    snap(dir, "20-kubo-low", &mut r, 21120, 21120)?;
     r.set_status(
         22500,
         Status {
@@ -229,7 +247,7 @@ fn captures(dir: &Path) -> Outcome {
             ..status()
         },
     );
-    snap(dir, "21-prism-critical", &mut r, 22620, 22620)?;
+    snap(dir, "21-kubo-critical", &mut r, 22620, 22620)?;
     r.set_status(23000, status());
     // Deterministic seeds enter each real scheduler gesture on its deadline.
     for (seed, name, offset) in [
@@ -267,6 +285,11 @@ fn captures(dir: &Path) -> Outcome {
     r.set_status(40000, status());
     r.state.step(180000, 180000);
     snap(dir, "kubo-sleep", &mut r, 180600, 180600)?;
+    let wake = r.state.next;
+    r.state.step(wake, wake);
+    snap(dir, "kubo-dream", &mut r, wake + 425, wake + 425)?;
+    r.state = State::new(Config::default(), 1);
+    r.state.battery(0, r.status.battery, r.status.charging);
     r.state.step(181000, 0);
     let cover = landscape(128, false);
     let key = "media:thumb:probe";
@@ -279,17 +302,37 @@ fn captures(dir: &Path) -> Outcome {
             thumbnail_key: Some(key.into()),
             has_session: true,
             is_playing: true,
-            timeline: Some((86, 233)),
+            timeline: Some((86000, 233000)),
         },
     );
     let session = r.media.clone();
     r.state.step(182000, 0);
-    snap(dir, "23-media", &mut r, 182635, 0)?;
+    snap(dir, "23-media-clock", &mut r, 182635, 0)?;
+    r.state.step(182640, 12000);
+    snap(dir, "phones-listening", &mut r, 182900, 12260)?;
+    let mut next = session.clone();
+    next.title = "Harbor Lights".into();
+    r.track(183000, next);
+    snap(dir, "phones-nod", &mut r, 183110, 12500)?;
+    r.state.window_state = PrimaryWindowState::Maximized;
+    r.state.step(183200, 0);
+    snap(dir, "sliver-playing", &mut r, 183700, 0)?;
+    r.state.window_state = PrimaryWindowState::Normal;
+    r.state.step(184000, 0);
+    r.state.config.show_synced_lyrics = true;
+    r.state.lyrics.lines=Lyrics::parse("[01:24.00]The last ferry crosses the bay\n[01:30.00]Paper lanterns mark our way\n[01:41.00]One by one the windows brighten");
+    r.state.step(184500, 0);
+    snap(dir, "lyrics-compact", &mut r, 185000, 0)?;
+    r.state.step(187000, 0);
+    snap(dir, "lyrics-transition", &mut r, 187110, 0)?;
     r.state.open(Tab::Music);
-    r.state.step(183000, 0);
-    snap(dir, "24-music", &mut r, 183600, 0)?;
+    r.state.step(187400, 0);
+    snap(dir, "lyrics-expanded", &mut r, 188000, 0)?;
+    r.state.config.show_synced_lyrics = false;
+    r.state.step(188100, 0);
+    snap(dir, "24-music", &mut r, 188600, 0)?;
     r.track(
-        184000,
+        194000,
         MediaState {
             title: "Morning Light".into(),
             artist: media::clean("MSEdge"),
@@ -297,11 +340,11 @@ fn captures(dir: &Path) -> Outcome {
             ..Default::default()
         },
     );
-    snap(dir, "25-no-art", &mut r, 184600, 0)?;
-    r.track(185000, MediaState::default());
-    snap(dir, "26-no-session", &mut r, 185000, 0)?;
+    snap(dir, "25-no-art", &mut r, 194600, 0)?;
+    r.track(195000, MediaState::default());
+    snap(dir, "26-no-session", &mut r, 195000, 0)?;
     r.state.open(Tab::Shelf);
-    snap(dir, "27-empty-shelf", &mut r, 185010, 0)?;
+    snap(dir, "27-empty-shelf", &mut r, 195010, 0)?;
     let files =
         ["Coast.bmp", "Brief.txt", "Field recordings.zip", "Dusk.bmp"].map(|n| temp.path().join(n));
     for (i, path) in files.iter().enumerate() {
@@ -328,19 +371,21 @@ fn captures(dir: &Path) -> Outcome {
         }
     }
     r.hover = Some(Hit::Remove(1));
-    snap(dir, "28-shelf", &mut r, 186000, 0)?;
+    snap(dir, "28-shelf", &mut r, 196000, 0)?;
     r.shelf.toggle_select(0);
     r.shelf.toggle_select(2);
-    snap(dir, "29-shelf-multiple", &mut r, 186050, 0)?;
+    snap(dir, "29-shelf-multiple", &mut r, 196050, 0)?;
     r.shelf.select_all();
-    snap(dir, "30-shelf-all", &mut r, 186100, 0)?;
-    assert!(!r.shelf.remove_or_clear(186120));
-    snap(dir, "31-shelf-confirm", &mut r, 186150, 0)?;
+    snap(dir, "30-shelf-all", &mut r, 196100, 0)?;
+    assert!(!r.shelf.remove_or_clear(196120));
+    snap(dir, "31-shelf-confirm", &mut r, 196150, 0)?;
     r.shelf.deselect_all();
     r.hover = None;
-    r.state.drag(true, 186200);
-    snap(dir, "32-drop", &mut r, 186500, 0)?;
-    r.state.drag(false, 186600);
+    r.state.drag(true, 196200);
+    snap(dir, "32-drop", &mut r, 196500, 0)?;
+    r.state.dropped(196600);
+    snap(dir, "32b-drop-joy", &mut r, 196875, 0)?;
+    r.state.close();
     r.state.open(Tab::Shelf);
     for (i, (name, n, charging)) in [
         ("33-header-charging", 72, true),
@@ -350,7 +395,7 @@ fn captures(dir: &Path) -> Outcome {
     .into_iter()
     .enumerate()
     {
-        let now = 187000 + i as u64 * 100;
+        let now = 197000 + i as u64 * 100;
         r.set_status(
             now,
             Status {
@@ -368,7 +413,7 @@ fn captures(dir: &Path) -> Outcome {
         battery: Some(84),
         ..status()
     };
-    let mut cfg = Config::default();
+    let cfg = Config::default();
     for (page, name) in prefs::PAGES.into_iter().zip([
         "36-general",
         "37-appearance",
@@ -387,10 +432,13 @@ fn captures(dir: &Path) -> Outcome {
         let data = renderer.draw(true, |c| panel.draw(c, &view, 0))?;
         bitmap(&dir.join(format!("{name}.bmp")), &data, 1280, 1280, 920)?;
     }
-    for (i, style) in IdleStyle::ALL.into_iter().enumerate().skip(1) {
-        let mut panel = prefs::Panel::on(prefs::Page::Appearance);
-        panel.click(&mut cfg, 4, 0, 391. + 59. * i as f32, 222.);
-        assert_eq!(cfg.idle_style, style);
+    let mut panel = prefs::Panel::on(prefs::Page::Appearance);
+    for name in [
+        "41-preview-wake",
+        "42-preview-listening",
+        "43-preview-sleep",
+    ] {
+        panel.replay(0);
         let view = prefs::View {
             cfg: &cfg,
             status: &panel_status,
@@ -398,20 +446,9 @@ fn captures(dir: &Path) -> Outcome {
             count: 4,
             startup: false,
         };
-        let data = renderer.draw(true, |c| panel.draw(c, &view, 169))?;
-        bitmap(
-            &dir.join(format!(
-                "4{}-preview-{}.bmp",
-                i,
-                style.label().to_lowercase()
-            )),
-            &data,
-            1280,
-            1280,
-            920,
-        )?;
+        let data = renderer.draw(true, |c| panel.draw(c, &view, 675))?;
+        bitmap(&dir.join(format!("{name}.bmp")), &data, 1280, 1280, 920)?;
     }
-
     // Composite the actual bottom-up alpha tray DIBs on synthetic taskbars.
     for (light, name, matte) in [(false, "tray-dark", 24), (true, "tray-light", 244)] {
         for size in [16_usize, 20, 32] {
@@ -477,6 +514,10 @@ fn pump(r: &mut Ribbon, base: u64, idle: u64, duration: u64) -> Outcome<u64> {
         }
     }
     window::schedule(r.window.hwnd, base + duration, NEVER);
+    // A delayed WM_TIMER can skip the end of a surge or spring. Always
+    // evaluate the exact boundary, including the end of measured intervals
+    // where the zero-redraw assertion must still hold.
+    r.advance(base + duration, idle + duration)?;
     Ok(wakes)
 }
 fn measure(r: &mut Ribbon, base: u64, idle: u64, label: &str) -> Outcome {
@@ -557,37 +598,54 @@ fn live(stress: bool) -> Outcome {
             measure(&mut r, start + settle, settle, name)?;
         }
         r.set_status(34000, status());
-        for (i, (name, style)) in [
-            ("Prism", IdleStyle::Prism),
-            ("Orbit", IdleStyle::Orbit),
-            ("Silk", IdleStyle::Silk),
-            ("KuboSleep", IdleStyle::Prism),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        for (i, name) in ["Idle", "DeepSleep"].into_iter().enumerate() {
             let base = 35000 + i as u64 * 7000;
-            let idle = if name == "KuboSleep" { 180000 } else { 10000 };
-            r.state = State::new(
-                Config {
-                    idle_style: style,
-                    ..Config::default()
-                },
-                1,
-            );
+            let idle = if i == 1 { 180000 } else { 10000 };
+            r.state = State::new(Config::default(), 1);
             r.state.battery(0, r.status.battery, r.status.charging);
             r.dirty = true;
             pump(&mut r, base, idle, 800)?;
             assert!(matches!(r.state.mode, Mode::Idle | Mode::DeepIdle));
             measure(&mut r, base + 800, idle + 800, name)?;
         }
-        r.state.fullscreen = true;
-        pump(&mut r, 64000, 64000, 750)?;
+        r.state.window_state = PrimaryWindowState::Maximized;
+        pump(&mut r, 49000, 0, 800)?;
+        assert_eq!(r.state.mode, Mode::Sliver);
+        measure(&mut r, 49800, 800, "Sliver")?;
+        r.state.window_state = PrimaryWindowState::Normal;
+        let cover = "media:thumb:fixture";
+        r.upload(cover.into(), 128, 128, landscape(128, false))?;
+        r.track(
+            56000,
+            MediaState {
+                thumbnail_key: Some(cover.into()),
+                has_session: true,
+                is_playing: true,
+                title: "Harbor".into(),
+                artist: "Fixture".into(),
+                timeline: Some((0, 120000)),
+            },
+        );
+        r.state.config.show_synced_lyrics = true;
+        r.state.lyrics.lines =
+            Lyrics::parse("[00:00.00]Still water\n[00:01.26]Harbor lights\n[00:20.00]Blue hour");
+        // Exercise another line after the session settles. Include refaulted
+        // rendering pages in the quiet measurement.
+        pump(&mut r, 56000, 0, 1850)?;
+        assert_eq!(r.state.next, 76000);
+        measure(&mut r, 57850, 1850, "StaticLyrics")?;
+        r.state.open(Tab::Music);
+        pump(&mut r, 63000, 0, 750)?;
+        assert_eq!(r.state.mode, Mode::Expanded(Tab::Music));
+        measure(&mut r, 63750, 750, "ExpandedLyrics")?;
+        r.state.window_state = PrimaryWindowState::Fullscreen;
+        pump(&mut r, 69000, 69000, 750)?;
         assert_eq!(r.state.mode, Mode::Hidden);
         assert_eq!(r.state.next, NEVER);
         assert!(!unsafe { IsWindowVisible(r.window.hwnd) }.as_bool());
-        measure(&mut r, 64750, 64750, "Hidden")?;
-        r.state.fullscreen = false;
+        measure(&mut r, 69750, 69750, "Hidden")?;
+        r.state.window_state = PrimaryWindowState::Normal;
+        r.state.config.show_synced_lyrics = false;
     }
     // Stress actual card and album rendering after the quiet samples.
     let temp = tempfile::tempdir()?;
@@ -604,17 +662,17 @@ fn live(stress: bool) -> Outcome {
         let key = format!("media:thumb:{i}");
         r.upload(PathBuf::from(&key), 128, 128, landscape(128, i % 2 == 1))?;
         r.track(
-            71000 + i * 1000,
+            76000 + i * 1000,
             MediaState {
                 title: format!("Tidal Light {i}"),
                 artist: "Juniper Vale".into(),
                 thumbnail_key: Some(key),
                 has_session: true,
                 is_playing: true,
-                timeline: Some((86, 233)),
+                timeline: Some((86000, 233000)),
             },
         );
-        let start = 71000 + i * 1000;
+        let start = 76000 + i * 1000;
         r.state
             .open(if i % 2 == 0 { Tab::Shelf } else { Tab::Music });
         for dt in (0..=450).step_by(50) {
@@ -635,7 +693,7 @@ fn live(stress: bool) -> Outcome {
             );
         }
     }
-    let end = 71000 + cycles * 1000;
+    let end = 76000 + cycles * 1000;
     r.track(end, MediaState::default());
     r.shelf = Shelf::default();
     r.evict();

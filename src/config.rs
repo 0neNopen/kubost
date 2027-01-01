@@ -5,35 +5,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum IdleStyle {
-    #[default]
-    #[serde(alias = "Prism", alias = "eyes", alias = "Eyes")]
-    Prism,
-    #[serde(alias = "Orbit")]
-    Orbit,
-    #[serde(alias = "Silk", alias = "pulse", alias = "Pulse")]
-    Silk,
-    #[serde(alias = "Minimal")]
-    Minimal,
-}
-impl IdleStyle {
-    pub const ALL: [Self; 4] = [Self::Prism, Self::Orbit, Self::Silk, Self::Minimal];
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Prism => "Prism",
-            Self::Orbit => "Orbit",
-            Self::Silk => "Silk",
-            Self::Minimal => "Minimal",
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    pub idle_style: IdleStyle,
+    pub shrink_on_maximized: bool,
+    pub show_synced_lyrics: bool,
+    pub online_album_art: bool,
     pub idle_delay_secs: u32,
     pub scale_percent: u32,
     pub hide_in_fullscreen: bool,
@@ -46,7 +23,9 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            idle_style: IdleStyle::Prism,
+            shrink_on_maximized: true,
+            show_synced_lyrics: false,
+            online_album_art: true,
             idle_delay_secs: 10,
             scale_percent: 100,
             hide_in_fullscreen: true,
@@ -121,7 +100,9 @@ mod tests {
         let dir = temp.path();
         assert_eq!(Config::load(dir), Config::default());
         let cfg = Config {
-            idle_style: IdleStyle::Silk,
+            shrink_on_maximized: false,
+            show_synced_lyrics: true,
+            online_album_art: false,
             idle_delay_secs: 30,
             scale_percent: 130,
             hide_in_fullscreen: false,
@@ -158,41 +139,20 @@ mod tests {
         }
     }
     #[test]
-    fn aliases_preserve_preferences_and_save_canonical_names() {
-        let temp = tempfile::tempdir().unwrap();
-        for (previous, current) in [
-            ("Eyes", IdleStyle::Prism),
-            ("eyes", IdleStyle::Prism),
-            ("pulse", IdleStyle::Silk),
-            ("Pulse", IdleStyle::Silk),
-            ("Minimal", IdleStyle::Minimal),
-        ] {
-            let cfg = Config {
-                idle_style: current,
-                idle_delay_secs: 20,
-                scale_percent: 115,
-                hide_in_fullscreen: false,
-                dynamic_album_color: false,
-                hover_delay_ms: 220,
-                power_animations: false,
-                persist_shelf: false,
-            };
-            let file = temp.path().join("config.toml");
-            let key = current.label().to_ascii_lowercase();
-            let canonical = toml::to_string_pretty(&cfg).unwrap();
-            fs::write(&file, canonical.replace(&key, previous)).unwrap();
-            let loaded = Config::load(temp.path());
-            assert_eq!(loaded, cfg);
-            loaded.save(temp.path()).unwrap();
-            assert_eq!(fs::read_to_string(file).unwrap(), canonical);
-        }
-        for idle_style in IdleStyle::ALL {
-            let cfg = Config {
-                idle_style,
-                ..Default::default()
-            };
-            cfg.save(temp.path()).unwrap();
-            assert_eq!(Config::load(temp.path()), cfg);
+    fn retired_style_is_ignored_without_resetting_preferences() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.toml");
+        for value in ["prism", "Orbit", "Silk", "minimal", "unknown"] {
+            fs::write(
+                &path,
+                format!("idle_style='{value}'\nscale_percent=115\nshow_synced_lyrics=true"),
+            )
+            .unwrap();
+            let cfg = Config::load(tmp.path());
+            assert_eq!(cfg.scale_percent, 115);
+            assert!(cfg.show_synced_lyrics && cfg.shrink_on_maximized && cfg.online_album_art);
+            cfg.save(tmp.path()).unwrap();
+            assert!(!fs::read_to_string(&path).unwrap().contains("idle_style"));
         }
     }
     #[test]
