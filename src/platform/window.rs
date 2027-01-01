@@ -63,6 +63,11 @@ impl Drop for Instance {
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let overlay = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE.0 != 0;
     let event = match msg {
+        WM_COPYDATA if overlay => return LRESULT(super::agents::receive(hwnd, lp) as isize),
+        WM_DEVICECHANGE if overlay => {
+            super::hardware::change(hwnd, wp, lp);
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
         WM_MOUSEACTIVATE if overlay => return LRESULT(MA_NOACTIVATE as isize),
         WM_ERASEBKGND => return LRESULT(1),
         WM_APP_TRAY => {
@@ -114,7 +119,9 @@ impl Window {
     fn create(scale: f32, probe: bool, overlay: bool) -> Result<Self> {
         unsafe {
             let hinstance = GetModuleHandleW(None)?.into();
-            let name = if overlay {
+            let name = if probe {
+                w!("Kubost.Probe")
+            } else if overlay {
                 w!("Kubost.Ribbon")
             } else {
                 w!("Kubost.Preferences")
@@ -340,7 +347,7 @@ pub fn schedule(hwnd: HWND, now: u64, deadline: u64) {
             SetTimer(
                 Some(hwnd),
                 1,
-                deadline.saturating_sub(now).clamp(1, 60000) as u32,
+                deadline.saturating_sub(now).clamp(1, 0x7fff_ffff) as u32,
                 None,
             );
         }

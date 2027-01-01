@@ -458,6 +458,12 @@ impl Renderer {
     pub fn image_count(&self) -> usize {
         self.images.len()
     }
+    pub fn adapter_name(&self) -> Result<String> {
+        let desc = unsafe { self.gpu._dxgi_device.GetAdapter()?.GetDesc()? };
+        Ok(String::from_utf16_lossy(&desc.Description)
+            .trim_end_matches('\0')
+            .to_owned())
+    }
     pub fn memory(&self) -> Result<[u64; 2]> {
         unsafe {
             let adapter: IDXGIAdapter3 = self.gpu._dxgi_device.GetAdapter()?.cast()?;

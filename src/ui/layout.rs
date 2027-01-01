@@ -1,4 +1,9 @@
-use crate::core::{events::MediaCommand, state::Tab};
+use crate::core::{
+    events::MediaCommand,
+    live::{Row, Volume},
+    state::Tab,
+    timer::Control,
+};
 use taffy::prelude::*;
 
 pub const WIDTH: f32 = 488.;
@@ -44,6 +49,10 @@ impl Rect {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Hit {
     Compact,
+    Timer(Control),
+    Eject(Volume),
+    Dismiss(Option<u64>),
+    MoreLive,
     Qr,
     Stop,
     Page(i32),
@@ -56,14 +65,42 @@ pub enum Hit {
     Remove(usize),
     Control(MediaCommand),
 }
-pub const TABS: [Rect; 4] = [
-    rect(32., 12., 56., 26.),
-    rect(88., 12., 56., 26.),
-    rect(144., 12., 64., 26.),
-    rect(208., 12., 60., 26.),
+pub const TABS: [Rect; 5] = [
+    rect(32., 12., 49., 26.),
+    rect(81., 12., 50., 26.),
+    rect(131., 12., 64., 26.),
+    rect(195., 12., 56., 26.),
+    rect(251., 12., 44., 26.),
 ];
+pub const KUBO: Rect = rect(304., 12., 36., 26.);
+pub const TICKS: Rect = rect(397., 20., 19., 9.);
+pub const PILL_EJECT: Rect = rect(CX + 69., 4., 54., 22.);
+pub const TIMER_TITLE: Rect = rect(41., 52., 182., 16.);
+pub const DIGITS: Rect = rect(77., 69., 110., 39.);
+pub const TIMER_BUTTONS: [(Control, Rect, &str); 8] = [
+    (Control::Less, rect(41., 76., 34., 24.), "−5"),
+    (Control::More, rect(189., 76., 34., 24.), "+5"),
+    (Control::Preset(15), rect(41., 110., 58., 21.), "15m"),
+    (Control::Preset(25), rect(103., 110., 58., 21.), "25m"),
+    (Control::Preset(45), rect(165., 110., 58., 21.), "45m"),
+    (Control::Sleep, rect(41., 134., 182., 21.), "Sleep music"),
+    (Control::Toggle, rect(41., 158., 106., 26.), "Start"),
+    (Control::Reset, rect(151., 158., 72., 26.), "Reset"),
+];
+pub const ACTIVITY: Rect = rect(249., 52., 103., 18.);
+pub const MORE: Rect = rect(352., 51., 47., 20.);
+pub const CLEAR: Rect = rect(401., 51., 47., 20.);
+pub fn live_row(i: usize) -> Rect {
+    rect(248., 74. + i as f32 * 37., 200., 34.)
+}
+pub fn live_action(i: usize) -> Rect {
+    rect(396., live_row(i).y + 5., 48., 24.)
+}
+pub fn dismiss(i: usize) -> Rect {
+    rect(420., live_row(i).y + 5., 24., 24.)
+}
 pub const GEAR: Rect = rect(428., 10., 29., 29.);
-pub const CLOCK: Rect = rect(343., 12., 78., 26.);
+pub const CLOCK: Rect = rect(348., 12., 40., 26.);
 pub const COUNT: Rect = rect(39., 52., 151., 24.);
 pub const QR: Rect = rect(206., 52., 42., 24.);
 pub const SELECT_ALL: Rect = rect(267., 52., 82., 24.);
@@ -177,6 +214,32 @@ pub fn hit(
             return Some(target);
         }
     }
+    if tab == Tab::Live {
+        for (control, r, _) in TIMER_BUTTONS {
+            if r.contains(x, y) {
+                return Some(Hit::Timer(control));
+            }
+        }
+        let view = state.live.overview();
+        if view.has_agents && CLEAR.contains(x, y) {
+            return Some(Hit::Dismiss(None));
+        }
+        if view.pages > 1 && MORE.contains(x, y) {
+            return Some(Hit::MoreLive);
+        }
+        for (i, row) in view.rows.iter().enumerate() {
+            match row {
+                Row::Agent(id, _) if dismiss(i).contains(x, y) => {
+                    return Some(Hit::Dismiss(Some(*id)))
+                }
+                Row::Drive(d) if live_action(i).contains(x, y) && view.pending.is_none() => {
+                    return Some(Hit::Eject(d.id))
+                }
+                _ => {}
+            }
+        }
+        return None;
+    }
     if tab == Tab::Music {
         return CONTROLS
             .iter()
@@ -227,6 +290,100 @@ mod tests {
         }
     }
     #[test]
+    fn live_header_rows_controls_and_tab_hit_boxes_are_disjoint() {
+        let mut boxes = vec![
+            GEAR,
+            CLOCK,
+            KUBO,
+            BACK,
+            FORWARD,
+            TIMER_TITLE,
+            DIGITS,
+            ACTIVITY,
+            MORE,
+            CLEAR,
+            rect(235., 55., 1., 126.),
+            rect(214., 192., 60., 5.),
+        ];
+        boxes.extend((0..5).map(|i| rect(TICKS.x + 4. * i as f32, TICKS.y, 2.2, TICKS.h)));
+        boxes.extend(TABS);
+        boxes.extend(TIMER_BUTTONS.map(|v| v.1));
+        boxes.extend((0..3).map(live_row));
+        disjoint(&boxes);
+        let mut s = crate::core::state::State::new(Default::default(), 1);
+        s.open(Tab::Live);
+        for weather in [true, false] {
+            for prayer in [true, false] {
+                s.config.weather_enabled = weather;
+                s.config.prayer_enabled = prayer;
+                for (r, t) in TABS
+                    .into_iter()
+                    .zip(crate::core::state::tabs(weather, prayer))
+                {
+                    let (x, y) = r.center();
+                    assert_eq!(hit(&s, 0, 0, x, y), Some(Hit::Tab(t)));
+                }
+            }
+        }
+        for (ctrl, r, _) in TIMER_BUTTONS {
+            let (x, y) = r.center();
+            assert_eq!(hit(&s, 0, 0, x, y), Some(Hit::Timer(ctrl)));
+        }
+    }
+    #[test]
+    fn live_row_actions_follow_the_original_agent_and_volume() {
+        use crate::core::{
+            agents::Message,
+            live::{Drive, Hardware},
+            state::State,
+        };
+        let mut s = State::new(Default::default(), 1);
+        s.open(Tab::Live);
+        let id = Volume {
+            letter: 'E',
+            serial: 5,
+        };
+        let mut options = vec![Drive {
+            id,
+            label: "Test".into(),
+        }];
+        s.live.hardware(
+            0,
+            Hardware::Drives {
+                mask: 16,
+                attached: true,
+                items: options.clone(),
+            },
+        );
+        let action = |state: &State, r: Rect| {
+            let (x, y) = r.center();
+            hit(state, 0, 0, x, y)
+        };
+        assert_eq!(action(&s, live_action(0)), Some(Hit::Eject(id)));
+        options[0].id.serial = 6;
+        s.live.hardware(
+            1,
+            Hardware::Drives {
+                mask: 16,
+                attached: true,
+                items: options,
+            },
+        );
+        assert_ne!(action(&s, live_action(0)), Some(Hit::Eject(id)));
+        s.live.message(
+            2,
+            0,
+            Message::parse(&["--agent", "Codex", "--state", "done"].map(String::from)).unwrap(),
+        );
+        let Some(Hit::Dismiss(Some(agent))) = action(&s, dismiss(0)) else {
+            panic!()
+        };
+        assert_eq!(action(&s, CLEAR), Some(Hit::Dismiss(None)));
+        s.live.dismiss(Some(agent));
+        assert_eq!(action(&s, CLEAR), None);
+        assert!(matches!(action(&s, live_action(0)), Some(Hit::Eject(_))));
+    }
+    #[test]
     fn all_six_layouts_are_disjoint() {
         for (i, mut boxes) in [
             vec![COUNT, QR, SELECT_ALL, REMOVE_OR_CLEAR],
@@ -272,7 +429,8 @@ mod tests {
                 CLOCK,
                 BACK,
                 FORWARD,
-                rect(285., 12., 36., 26.),
+                KUBO,
+                TICKS,
                 rect(214., if i == 3 { 211. } else { 192. }, 60., 5.),
             ]);
             disjoint(&boxes)
@@ -280,7 +438,7 @@ mod tests {
     }
     #[test]
     fn header_text_and_transport_do_not_overlap() {
-        let mut items = vec![GEAR, CLOCK, TITLE, ARTIST, COVER, SEEK];
+        let mut items = vec![GEAR, CLOCK, TICKS, KUBO, TITLE, ARTIST, COVER, SEEK];
         items.extend(TABS);
         items.extend(CONTROLS.map(|p| p.0));
         disjoint(&items)

@@ -33,10 +33,11 @@ pub enum Page {
     Music,
     Shelf,
     Sky,
+    Live,
     About,
 }
 use Page::*;
-pub const PAGES: [Page; 6] = [General, Appearance, Music, Shelf, Sky, About];
+pub const PAGES: [Page; 7] = [General, Appearance, Music, Shelf, Sky, Live, About];
 impl Page {
     fn heading(self) -> (&'static str, &'static str) {
         match self {
@@ -54,6 +55,7 @@ impl Page {
                 "Sky & Prayer",
                 "Choose a city for local weather and prayer times.",
             ),
+            Live => ("Live", "Choose which updates appear on the notch."),
             About => ("About", "Version, technology and local configuration."),
         }
     }
@@ -61,6 +63,10 @@ impl Page {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Control {
     Nav(Page),
+    Usb,
+    Caps,
+    Bluetooth,
+    Agents,
     Shape(NotchShape),
     Surface(SurfaceMaterial),
     Location(LocationMode),
@@ -178,6 +184,12 @@ fn targets(page: Page) -> Vec<(Control, Rect)> {
                 out.push((Reminder(n), group(382., 363., 54., i)))
             }
         }
+        Live => out.extend([
+            (Usb, toggle(114.)),
+            (Caps, toggle(166.)),
+            (Bluetooth, toggle(218.)),
+            (Agents, toggle(270.)),
+        ]),
         About => out.push((ConfigFile, rect(453., 361., 145., 34.))),
     }
     out
@@ -298,6 +310,10 @@ impl Panel {
             Shape(n) => cfg.notch_shape = n,
             Surface(m) => cfg.material = m,
             Location(m) => cfg.location_mode = m,
+            Usb => cfg.usb_alerts ^= true,
+            Caps => cfg.caps_alerts ^= true,
+            Bluetooth => cfg.bluetooth_alerts ^= true,
+            Agents => cfg.agent_monitor ^= true,
             Weather => cfg.weather_enabled ^= true,
             Effects => cfg.weather_effects ^= true,
             Prayer => cfg.prayer_enabled ^= true,
@@ -473,6 +489,13 @@ fn symbol(c: &Canvas, page: Page, center: (f32, f32), color: u32) -> Result<()> 
                 let (s, d) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
                 line(s * 6., d * 6., s * 8., d * 8.)
             }
+        }
+        Live => {
+            line(-8., 0., -4., 0.);
+            line(-4., 0., -1., -6.);
+            line(-1., -6., 2., 6.);
+            line(2., 6., 5., 0.);
+            line(5., 0., 8., 0.);
         }
         About => {
             c.outline(rect(x - 7., y - 7., 14., 14.), 7., ink, 1., 1.45);
@@ -799,6 +822,49 @@ impl Panel {
                     SECONDARY,
                 )?;
             }
+            Live => {
+                card(c, 88., 208.);
+                for (i, title) in [
+                    "USB & Eject alerts",
+                    "Caps Lock indicator",
+                    "Bluetooth battery alerts",
+                    "Coding agent monitor",
+                ]
+                .iter()
+                .enumerate()
+                {
+                    let y = 114. + 52. * i as f32;
+                    if i > 0 {
+                        divider(c, y - 26.)
+                    }
+                    label(c, title, y)?;
+                }
+                card(c, 310., 116.);
+                c.text(
+                    "Local commands",
+                    rect(PAD, 321., 382., 26.),
+                    14,
+                    true,
+                    false,
+                    WHITE,
+                )?;
+                for (i, text) in [
+                    r#"kubost.exe --notify "Build ready" --tone success"#,
+                    "kubost.exe --agent Codex --state working --step 3/5",
+                ]
+                .iter()
+                .enumerate()
+                {
+                    c.text(
+                        text,
+                        rect(PAD, 351. + i as f32 * 26., 382., 24.),
+                        13,
+                        false,
+                        false,
+                        SECONDARY,
+                    )?;
+                }
+            }
             About => {
                 card(c, 88., 240.);
                 emblem(c, 407., 150., 21.)?;
@@ -851,8 +917,12 @@ impl Panel {
                     )?;
                 }
                 Weather | Effects | Prayer | Startup | Fullscreen | Power | Color | Persist
-                | Shrink | Lyrics | Online => {
+                | Shrink | Lyrics | Online | Usb | Caps | Bluetooth | Agents => {
                     let on = match hit {
+                        Usb => cfg.usb_alerts,
+                        Caps => cfg.caps_alerts,
+                        Bluetooth => cfg.bluetooth_alerts,
+                        Agents => cfg.agent_monitor,
                         Weather => cfg.weather_enabled,
                         Effects => cfg.weather_effects,
                         Prayer => cfg.prayer_enabled,
@@ -1034,10 +1104,10 @@ mod tests {
         p.click(cfg, count, now, x, y)
     }
     #[test]
-    fn all_six_pages_have_disjoint_in_bounds_targets_and_navigation() {
+    fn all_seven_pages_have_disjoint_in_bounds_targets_and_navigation() {
         let mut panel = Panel::default();
         let mut cfg = Config::default();
-        for (page, len) in PAGES.into_iter().zip([17, 16, 9, 9, 20, 7]) {
+        for (page, len) in PAGES.into_iter().zip([18, 17, 10, 10, 21, 11, 8]) {
             tap(&mut panel, &mut cfg, Control::Nav(page), 100, 2);
             assert_eq!(panel.page, page);
             let boxes = targets(page);
@@ -1125,6 +1195,7 @@ mod tests {
             }
         }
         assert_eq!(cfg.scale_percent, 130);
+        assert!(!cfg.agent_monitor && !cfg.usb_alerts && !cfg.caps_alerts && !cfg.bluetooth_alerts);
         assert!(cfg.show_synced_lyrics && !cfg.online_album_art && !cfg.shrink_on_maximized);
         assert_eq!(cfg.hover_delay_ms, 220);
         assert_eq!(cfg.idle_delay_secs, 30);

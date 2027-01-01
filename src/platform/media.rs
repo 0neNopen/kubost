@@ -176,6 +176,7 @@ enum WorkerMsg {
     RefreshProperties,
     RefreshPlayback,
     Command(MediaCommand),
+    Sleep(MediaCommand),
     Shutdown,
 }
 
@@ -791,6 +792,16 @@ fn run_media_thread(
             WorkerMsg::RefreshSession => runtime.refresh_session(&tx_cmd, stop, tx),
             WorkerMsg::RefreshProperties => runtime.refresh_properties(stop, tx),
             WorkerMsg::RefreshPlayback => runtime.refresh_playback(stop, tx),
+            WorkerMsg::Sleep(cmd) => {
+                if runtime
+                    .session_sub
+                    .as_ref()
+                    .is_some_and(|s| read_is_playing(&s.session))
+                {
+                    runtime.send_command(cmd);
+                }
+                true
+            }
             WorkerMsg::Command(cmd) => {
                 runtime.send_command(cmd);
                 true
@@ -844,6 +855,12 @@ impl MediaWorker {
         }
     }
 
+    /// Recheck playback on the owning MTA before a timer can toggle it.
+    pub fn sleep_command(&self, cmd: MediaCommand) {
+        if let Some(tx_cmd) = &self.tx_cmd {
+            send_worker_msg(tx_cmd, WorkerMsg::Sleep(cmd));
+        }
+    }
     /// Dispatches a playback control command to the active SMTC session, if any.
     pub fn send_command(&self, cmd: MediaCommand) {
         if let Some(tx_cmd) = &self.tx_cmd {
@@ -1115,7 +1132,7 @@ mod tests {
                         }));
                         true
                     }
-                    WorkerMsg::Command(cmd) => {
+                    WorkerMsg::Command(cmd) | WorkerMsg::Sleep(cmd) => {
                         handled_cmds.push(cmd);
                         true
                     }

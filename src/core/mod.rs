@@ -1,9 +1,12 @@
+pub mod agents;
 pub mod color;
 pub mod events;
+pub mod live;
 pub mod lyrics;
 pub mod motif;
 pub mod power;
 pub mod prayer;
 pub mod qr;
 pub mod state;
+pub mod timer;
 pub mod weather;

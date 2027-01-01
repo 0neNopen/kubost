@@ -39,7 +39,7 @@ pub fn navigation(c: &Canvas, s: &Scene) -> Result<()> {
         }
     }
     let y = 194. + f.band * 18.;
-    let mut x = CX - 8. - 4. * (1. + f.weather_tab as u8 as f32 + f.prayer_tab as u8 as f32);
+    let mut x = CX - 8. - 4. * (2. + f.weather_tab as u8 as f32 + f.prayer_tab as u8 as f32);
     for tab in tabs(f.weather_tab, f.prayer_tab) {
         let active = tab == s.tab;
         let w = if active { 16. } else { 4. };

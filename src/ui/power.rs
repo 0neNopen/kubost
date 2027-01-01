@@ -172,10 +172,23 @@ pub fn ticks(c: &Canvas, x: f32, y: f32, status: &Status) {
     }
 }
 pub fn horizon(c: &Canvas, f: &Frame, radius: f32, status: &Status) -> Result<()> {
+    let rim = Contour::new(f.w, f.h, radius);
+    if let Some((crate::core::live::Kind::Timer, t)) = &f.live.pulse {
+        return rim.fill(c, rim.half, rgb(0x36dd99), 0.9, Effect::Completion(*t));
+    }
+    if let Some(clock) = f.live.clock.filter(|v| v.running) {
+        rim.fill(c, rim.half, rgb(0xb4ecff), 0.10, Effect::Still)?;
+        return rim.fill(
+            c,
+            rim.half * clock.fraction(),
+            rgb(0x42ccff),
+            0.95,
+            Effect::Still,
+        );
+    }
     let Some(level) = status.battery else {
         return Ok(());
     };
-    let rim = Contour::new(f.w, f.h, radius);
     rim.fill(c, rim.half, rgb(0xffffff), 0.07, Effect::Still)?;
     let alpha = if status.tone() == Tone::Silver {
         0.62

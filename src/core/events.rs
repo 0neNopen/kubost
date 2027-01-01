@@ -18,6 +18,9 @@ pub enum TrayCommand {
 }
 #[derive(Debug, Clone, PartialEq)]
 pub enum AppEvent {
+    Live(super::agents::Message),
+    Hardware(super::live::Hardware),
+    CapsLockChanged(bool),
     Transfer {
         end: std::time::Instant,
         path: Option<PathBuf>,

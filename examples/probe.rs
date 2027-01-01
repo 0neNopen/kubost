@@ -4,8 +4,11 @@ use kubost::{
     config::{Config, LocationMode, NotchShape, SurfaceMaterial},
     core::lyrics::Lyrics,
     core::{
-        events::AppEvent,
+        agents::Message,
+        events::{AppEvent, MediaCommand},
+        live::{Battery, Drive, Hardware, Volume},
         state::{MediaState, Mode, State, Tab, NEVER},
+        timer::Control,
     },
     core::{
         state::Share,
@@ -35,8 +38,11 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::Win32::{
-    Foundation::FILETIME,
-    System::Threading::{GetCurrentProcess, GetProcessTimes},
+    Foundation::{FILETIME, HWND},
+    System::{
+        Threading::{GetCurrentProcess, GetCurrentThread, GetProcessTimes, GetThreadTimes},
+        WindowsProgramming::{QueryProcessCycleTime, QueryThreadCycleTime},
+    },
     UI::WindowsAndMessaging::*,
 };
 type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -125,7 +131,7 @@ fn snap(dir: &Path, name: &str, r: &mut Ribbon, ms: u64, idle: u64) -> Outcome {
     let data = r.snapshot(&frame, ms, true)?;
     let (w, h) = if frame.band > 0. && frame.panel > 0. {
         (976, 476)
-    } else if frame.strip > 0. {
+    } else if frame.strip > 0. || (frame.w > 240. && frame.panel == 0.) {
         (776, 96)
     } else if frame.panel > 0. {
         (976, 436)
@@ -135,7 +141,8 @@ fn snap(dir: &Path, name: &str, r: &mut Ribbon, ms: u64, idle: u64) -> Outcome {
     bitmap(&dir.join(format!("{name}.bmp")), &data, 976, w, h)?;
     // Re-render the identical frame at high DPI, preserving true contour and
     // face coverage. Never scale up raster captures or sample desktop pixels.
-    if name.starts_with("kubo-")
+    if matches!(name, "live-timer" | "live-agent-done")
+        || name.starts_with("kubo-")
         || name.starts_with("sliver-")
         || name.starts_with("phones-")
         || matches!(
@@ -371,16 +378,24 @@ fn captures(dir: &Path) -> Outcome {
     let (tx, rx) = mpsc::channel();
     let icons = IconWorker::spawn(r.window.hwnd, tx);
     icons.request_icons(files.to_vec());
-    for _ in 0..4 {
-        if let AppEvent::IconLoaded {
+    for expected in &files {
+        let AppEvent::IconLoaded {
             path,
             width,
             height,
             bgra,
         } = rx.recv_timeout(Duration::from_secs(8))?
-        {
-            r.upload(path, width, height, bgra)?
-        }
+        else {
+            return Err("missing Shell icon".into());
+        };
+        assert_eq!(&path, expected);
+        assert!(width > 0 && height > 0);
+        assert_eq!(bgra.len(), (width * height * 4) as usize);
+    }
+    // A cold Shell cache may return a file-type icon instead of a thumbnail.
+    // Check the decoder above, then render fixed pixels and native paper glyphs.
+    for i in [0, 3] {
+        r.upload(files[i].clone(), 48, 48, landscape(48, i == 3))?;
     }
     r.hover = Some(Hit::Remove(1));
     snap(dir, "28-shelf", &mut r, 196000, 0)?;
@@ -420,6 +435,7 @@ fn captures(dir: &Path) -> Outcome {
         snap(dir, name, &mut r, now, 0)?;
     }
     phase_three(dir, &mut r)?;
+    phase_three_b(dir, &mut r)?;
     let win = Window::settings()?;
     let mut renderer = Renderer::new(win.hwnd, prefs::W, prefs::H, 2., false)?;
     let panel_status = Status {
@@ -433,6 +449,7 @@ fn captures(dir: &Path) -> Outcome {
         "38-music",
         "39-shelf",
         "sky-auto",
+        "live-settings",
         "40-about",
     ]) {
         let panel = prefs::Panel::on(page);
@@ -633,22 +650,245 @@ fn phase_three(dir: &Path, r: &mut Ribbon) -> Outcome {
     }
     Ok(())
 }
-fn cpu() -> Outcome<u64> {
+fn fixture(args: &[&str]) -> Message {
+    Message::parse(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>()).unwrap()
+}
+// The receiver is another copy of this example. It never looks up a product
+// window or accepts a target from the command line, even on the error path.
+fn receive_fixtures() -> Outcome {
+    let window = Window::overlay(1., true)?;
+    let inbox = kubost::platform::agents::bind(window.hwnd);
+    window::schedule(window.hwnd, 0, 5000);
+    println!("{}", window.hwnd.0 as usize);
+    io::stdout().flush()?;
+    for expected in ipc_fixtures() {
+        loop {
+            if let Ok(msg) = inbox.try_recv() {
+                if msg != expected {
+                    return Err("IPC fixture mismatch".into());
+                }
+                break;
+            }
+            unsafe {
+                let mut m = MSG::default();
+                if GetMessageW(&mut m, None, 0, 0).0 <= 0 || m.message == WM_TIMER {
+                    return Err("IPC fixture timeout".into());
+                }
+                DispatchMessageW(&m);
+            }
+        }
+    }
+    Ok(())
+}
+fn verify_ipc() -> Outcome {
+    use std::{
+        io::{BufRead, BufReader},
+        process::{Command, Stdio},
+    };
+    let mut child = Command::new(env::current_exe()?)
+        .arg("--ipc-receiver")
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let sent = (|| -> Outcome {
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap()).read_line(&mut line)?;
+        let target = HWND(line.trim().parse::<usize>()? as _);
+        for message in ipc_fixtures() {
+            let mut owner = 0;
+            unsafe {
+                GetWindowThreadProcessId(target, Some(&mut owner));
+            }
+            if owner != child.id() || !kubost::platform::agents::send_to(target, &message) {
+                return Err("IPC fixture delivery failed".into());
+            }
+        }
+        Ok(())
+    })();
+    let status = child.wait()?;
+    sent?;
+    if !status.success() {
+        return Err("IPC fixture receiver failed".into());
+    }
+    println!("WM_COPYDATA notify / agent / clear passed between two isolated probe processes");
+    Ok(())
+}
+fn ipc_fixtures() -> [Message; 3] {
+    let agent = fixture(&[
+        "--agent",
+        "Codex",
+        "--state",
+        "working",
+        "--step",
+        "3/5",
+        "--summary",
+        "Checking tests",
+    ]);
+    let notice = fixture(&[
+        "--notify",
+        "Build ready",
+        "--tone",
+        "success",
+        "--detail",
+        "All tests passed",
+    ]);
+    [agent, notice, fixture(&["--clear-agent", "Codex"])]
+}
+fn phase_three_b(dir: &Path, r: &mut Ribbon) -> Outcome {
+    let [agent, notice, _] = ipc_fixtures();
+    assert!(Message::parse(&["--notify".into(), "x".repeat(4097)]).is_none());
+    assert!(
+        Message::drop_file("../Codex.json", br#"{"name":"Codex","state":"done"}"#, 0, 0).is_none()
+    );
+    assert_eq!(kubost::core::live::letters(16).collect::<String>(), "E");
+    assert_eq!(kubost::core::live::battery_percent(&[101]), None);
+    verify_ipc()?;
+    r.status = status();
+    r.state = State::new(Default::default(), 1);
+    r.state.battery(0, Some(76), false);
+    r.media = MediaState::default();
+    r.state.step(1800, 0);
+    let id = Volume {
+        letter: 'E',
+        serial: 123,
+    };
+    let drive = Hardware::Drives {
+        mask: 16,
+        attached: true,
+        items: vec![Drive {
+            id,
+            label: "Studio".into(),
+        }],
+    };
+    let battery = Hardware::Batteries(vec![Battery {
+        id: "fixture".into(),
+        name: "Studio Headset".into(),
+        level: 85,
+    }]);
+    r.state.live.hardware(2300, drive.clone());
+    snap(dir, "live-usb", r, 2500, 0)?;
+    r.state.live.hardware(
+        2550,
+        Hardware::Drives {
+            mask: 16,
+            attached: true,
+            items: vec![Drive {
+                id,
+                label: "Field recordings 2026".into(),
+            }],
+        },
+    );
+    snap(dir, "live-long-usb", r, 2550, 0)?;
+    r.state.live.hardware(2600, Hardware::Ejected(id, false));
+    snap(dir, "live-busy", r, 2700, 0)?;
+    r.state.live.hardware(2800, Hardware::Ejected(id, true));
+    snap(dir, "live-ejected", r, 2900, 0)?;
+    r.state.live.caps(3000, true);
+    snap(dir, "live-caps-on", r, 3150, 0)?;
+    r.state.live.caps(3300, false);
+    snap(dir, "live-caps-off", r, 3400, 0)?;
+    r.state.live.hardware(3500, battery.clone());
+    snap(dir, "live-bluetooth", r, 3700, 0)?;
+    r.state.live.hardware(
+        3750,
+        Hardware::Batteries(vec![Battery {
+            id: "long".into(),
+            name: "Wireless Studio Headset Pro".into(),
+            level: 12,
+        }]),
+    );
+    snap(dir, "live-long-bluetooth", r, 3750, 0)?;
+    r.state.live.message(3800, 0, agent.clone());
+    snap(dir, "live-agent-working", r, 4000, 0)?;
+    for (i, state) in ["waiting", "error", "done"].into_iter().enumerate() {
+        let now = 5000 + i as u64 * 1000;
+        r.state
+            .live
+            .message(now, 0, fixture(&["--agent", "Codex", "--state", state]));
+        snap(dir, &format!("live-agent-{state}"), r, now + 360, 0)?;
+    }
+    r.state.live.message(8400, 0, notice);
+    snap(dir, "live-notify", r, 8500, 0)?;
+    r.state.live.timer.apply(Control::Sleep, 10000);
+    r.state.live.timer.apply(Control::Toggle, 10000);
+    snap(dir, "live-timer", r, 388000, 0)?;
+    r.track(
+        388010,
+        MediaState {
+            has_session: true,
+            is_playing: true,
+            title: "Fixture".into(),
+            ..Default::default()
+        },
+    );
+    r.state.step(388010, 0);
+    snap(dir, "live-timer-music", r, 388600, 0)?;
+    assert_eq!(r.state.next, 389000);
+    r.track(388650, MediaState::default());
+    r.state.step(400000, 0);
+    r.state.step(401000, 0);
+    assert_eq!(
+        r.state.live.finish(1510000, true),
+        Some(MediaCommand::TogglePlayPause)
+    );
+    assert_eq!(r.state.live.finish(1510001, true), None);
+    snap(dir, "live-sleep-done", r, 1510550, 0)?;
+    r.state.live.timer.apply(Control::Toggle, 1520000);
+    assert_eq!(r.state.live.finish(3020000, false), None);
+    snap(dir, "live-timer-done", r, 3020550, 0)?;
+    for (material, name) in [
+        (SurfaceMaterial::Obsidian, "obsidian"),
+        (SurfaceMaterial::LiquidGlass, "glass"),
+    ] {
+        r.state = State::new(
+            Config {
+                material,
+                ..Default::default()
+            },
+            1,
+        );
+        r.state.open(Tab::Live);
+        r.state.step(2000, 0);
+        snap(dir, &format!("live-idle-{name}"), r, 2600, 0)?;
+        r.state.live.timer.apply(Control::Toggle, 3000);
+        r.state.live.timer.apply(Control::Sleep, 3000);
+        r.state.live.hardware(3500, drive.clone());
+        r.state.live.hardware(3600, battery.clone());
+        r.state.live.message(3700, 0, agent.clone());
+        snap(dir, &format!("live-active-{name}"), r, 381000, 0)?;
+    }
+    Ok(())
+}
+// Report UI costs separately to diagnose process-time quanta without
+// subtracting worker or driver activity from the strict process gate.
+fn counters(ui: bool) -> Outcome<(u64, u64)> {
+    let mut cycles = 0;
     let mut birth = FILETIME::default();
     let mut exit = birth;
     let mut kernel = birth;
     let mut user = birth;
     unsafe {
-        GetProcessTimes(
-            GetCurrentProcess(),
-            &mut birth,
-            &mut exit,
-            &mut kernel,
-            &mut user,
-        )?;
+        if ui {
+            GetThreadTimes(
+                GetCurrentThread(),
+                &mut birth,
+                &mut exit,
+                &mut kernel,
+                &mut user,
+            )?;
+            QueryThreadCycleTime(GetCurrentThread(), &mut cycles)?;
+        } else {
+            GetProcessTimes(
+                GetCurrentProcess(),
+                &mut birth,
+                &mut exit,
+                &mut kernel,
+                &mut user,
+            )?;
+            QueryProcessCycleTime(GetCurrentProcess(), &mut cycles)?;
+        }
     }
     let ticks = |v: FILETIME| ((v.dwHighDateTime as u64) << 32) | v.dwLowDateTime as u64;
-    Ok(ticks(kernel) + ticks(user))
+    Ok((ticks(kernel) + ticks(user), cycles))
 }
 fn pump(r: &mut Ribbon, base: u64, idle: u64, duration: u64) -> Outcome<u64> {
     let mut wakes = 0;
@@ -687,14 +927,19 @@ fn measure(r: &mut Ribbon, base: u64, idle: u64, label: &str) -> Outcome {
     io::stdout().flush()?;
     let count = r.frames;
     let start = Instant::now();
-    let before = cpu()?;
+    let (before, cycles) = counters(false)?;
+    let (ui, ui_cycles) = counters(true)?;
     let wakes = pump(r, base, idle, if label == "Critical" { 3000 } else { 5000 })?;
-    let delta = cpu()? - before;
+    let (ui_after, ui_end) = counters(true)?;
+    let (after, end) = counters(false)?;
     println!(
-        "{label} elapsed={} ms cpu={:.4} ms draws={} messages={wakes}",
+        "{label} elapsed={} ms cpu={:.4} ms draws={} messages={wakes} ui_ms={:.4} process_cycles={} ui_cycles={}",
         start.elapsed().as_millis(),
-        delta as f64 / 10000.,
-        r.frames - count
+        (after - before) as f64 / 10000.,
+        r.frames - count,
+        (ui_after - ui) as f64 / 10000.,
+        end - cycles,
+        ui_end - ui_cycles
     );
     assert_eq!(count, r.frames);
     Ok(())
@@ -735,8 +980,18 @@ fn live(stress: bool) -> Outcome {
         window::dpi(),
         true,
     )?;
+    println!("DXGI adapter {}", r.gpu.as_ref().unwrap().adapter_name()?);
     let (tx, _rx) = mpsc::channel();
     let _drop = register_drop_target(r.window.hwnd, tx.clone())?;
+    let drops = tempfile::tempdir()?;
+    let _watch = kubost::platform::agents::Watcher::start(
+        drops.path().to_owned(),
+        tx.clone(),
+        r.window.hwnd,
+    )
+    .ok_or("watch creation failed")?;
+    // The worker is idle. Never submit real hardware work or register raw input.
+    let _devices = kubost::platform::hardware::Worker::new(r.window.hwnd, tx.clone());
     let _icons = IconWorker::spawn(r.window.hwnd, tx);
     if stress {
         r.state.config.material = SurfaceMaterial::LiquidGlass;
@@ -816,6 +1071,38 @@ fn live(stress: bool) -> Outcome {
         measure(&mut r, 75750, 75750, "Hidden")?;
         r.state.window_state = PrimaryWindowState::Normal;
         r.state.config.show_synced_lyrics = false;
+        r.track(81000, Default::default());
+        r.state = State::new(Default::default(), 1);
+        r.state.live.timer.apply(Control::Toggle, 81000);
+        r.state.live.timer.apply(Control::Toggle, 82000);
+        r.state.live.message(
+            82000,
+            0,
+            fixture(&["--agent", "Codex", "--state", "working", "--step", "3/5"]),
+        );
+        r.state.open(Tab::Live);
+        pump(&mut r, 86000, 0, 800)?;
+        assert_eq!(r.state.mode, Mode::Expanded(Tab::Live));
+        assert_eq!(r.state.next, 1882000);
+        measure(&mut r, 86800, 800, "LivePaused")?;
+        r.state.close();
+        pump(&mut r, 92000, 0, 800)?;
+        assert_eq!(r.state.mode, Mode::Active);
+        // At +800 the production close trim has just evicted cold pages.
+        // Record the next 800 ms separately, as for Control Panel re-entry,
+        // then measure a full five seconds with the same message pump.
+        let frames = r.frames;
+        let (before, cycles) = counters(false)?;
+        let wakes = pump(&mut r, 92800, 800, 800)?;
+        let (after, end) = counters(false)?;
+        println!(
+            "Live post-trim 800 ms process_ms={:.4} draws={} messages={wakes} process_cycles={}",
+            (after - before) as f64 / 10000.,
+            r.frames - frames,
+            end - cycles
+        );
+        assert_eq!(r.frames, frames);
+        measure(&mut r, 93600, 1600, "AgentRest")?;
     }
     // Stress actual card and album rendering after the quiet samples.
     let temp = tempfile::tempdir()?;
@@ -832,7 +1119,7 @@ fn live(stress: bool) -> Outcome {
         let key = format!("media:thumb:{i}");
         r.upload(PathBuf::from(&key), 128, 128, landscape(128, i % 2 == 1))?;
         r.track(
-            82000 + i * 1000,
+            99000 + i * 1000,
             MediaState {
                 title: format!("Tidal Light {i}"),
                 artist: "Juniper Vale".into(),
@@ -842,9 +1129,9 @@ fn live(stress: bool) -> Outcome {
                 timeline: Some((86000, 233000)),
             },
         );
-        let start = 82000 + i * 1000;
+        let start = 99000 + i * 1000;
         r.state.open(if stress {
-            [Tab::Shelf, Tab::Music, Tab::Weather, Tab::Prayer][(i % 4) as usize]
+            [Tab::Shelf, Tab::Music, Tab::Weather, Tab::Prayer, Tab::Live][(i % 5) as usize]
         } else if i % 2 == 0 {
             Tab::Shelf
         } else {
@@ -860,7 +1147,16 @@ fn live(stress: bool) -> Outcome {
                 ][(i % 3) as usize],
             ));
             r.state.update_prayer(start, 20000 * 1440 + 240 + i as i64);
-            if i % 8 == 0 {
+            if r.state.tab == Tab::Live {
+                r.state
+                    .live
+                    .message(start, 0, fixture(&["--agent", "Codex", "--state", "done"]));
+                r.state.live.timer.apply(Control::Reset, start);
+                r.state.live.timer.apply(Control::Toggle, start);
+            } else {
+                r.state.live.timer.apply(Control::Reset, start);
+            }
+            if i % 10 == 0 {
                 r.state.share = Some(Share::new(
                     "http://192.0.2.1:41001/t/0123456789abcdef0123456789abcdef".into(),
                 ));
@@ -885,7 +1181,8 @@ fn live(stress: bool) -> Outcome {
             );
         }
     }
-    let end = 82000 + cycles * 1000;
+    let end = 99000 + cycles * 1000;
+    r.state.live = Default::default();
     r.track(end, MediaState::default());
     r.shelf = Shelf::default();
     r.evict();
@@ -927,6 +1224,13 @@ fn live(stress: bool) -> Outcome {
 }
 fn main() -> Outcome {
     let _ole = Ole::init()?;
+    if env::args_os().nth(1).is_some_and(|s| s == "--ipc-receiver") {
+        return receive_fixtures();
+    }
+    println!(
+        "probe scale={} (offscreen D3D11 with WARP fallback)",
+        window::dpi()
+    );
     if let Some(dir) = env::args_os().nth(1) {
         if dir == "--gpu" {
             live(true)

@@ -509,12 +509,15 @@ mod tests {
         assert_eq!(buf, vec![50, 25, 10, 128, 100, 100, 50, 100]);
     }
 
+    fn fixture(dir: &Path) -> PathBuf {
+        let path = dir.join("fixture.ico");
+        std::fs::write(&path, include_bytes!("../../assets/kubost.ico")).unwrap();
+        path
+    }
     #[test]
-    fn icon_worker_loads_real_system_executable_icon_as_premultiplied_bgra() {
-        let target = PathBuf::from(r"C:\Windows\System32\notepad.exe");
-        if !target.exists() {
-            return;
-        }
+    fn icon_worker_loads_fixture_icon_as_premultiplied_bgra() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = fixture(dir.path());
         let (tx, rx) = mpsc::channel();
         let worker = IconWorker::spawn(HWND::default(), tx);
         worker.request_icons(vec![target.clone()]);
@@ -546,12 +549,10 @@ mod tests {
 
     #[test]
     fn shgetfileinfo_fallback_produces_valid_48x48_premultiplied_bgra() {
-        let target = Path::new(r"C:\Windows\System32\notepad.exe");
-        if !target.exists() {
-            return;
-        }
+        let dir = tempfile::tempdir().unwrap();
+        let target = fixture(dir.path());
         let _com = ComApartmentGuard::init_sta();
-        let wide = path_to_wide_nul(target).unwrap();
+        let wide = path_to_wide_nul(&target).unwrap();
         let (width, height, bgra) =
             extract_via_shgetfileinfo(&wide).expect("SHGetFileInfoW fallback should succeed");
         assert_eq!((width, height), (48, 48));

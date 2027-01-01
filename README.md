@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/kubost-logo.svg" width="92" alt="Kubost"></p>
 
-# Kubost 1.2.0
+# Kubost 1.3.0
 
 Kubost lives at the top of your primary Windows 11 display. Choose an attached notch or floating island in Sculpted Obsidian or Clear Liquid Glass. Check the time and battery while working, hover to reach your files and music, or let it shrink out of the way of maximized tabs.
 
@@ -10,7 +10,7 @@ Kubost lives at the top of your primary Windows 11 display. Choose an attached n
 
 During playback the cover, clock, equalizer and charge ribbon share a compact 208 DIP notch. At rest Kubo wears headphones and nods when the track changes. With a timed line available, the notch widens to show the line alongside the clock. Open Music for the current and next lines.
 
-The **Horizon Power Edge** forms a **Beveled Diving Ribbon** along the lower rim. The two tapered tips travel equally far from the center and wrap up both corners at full charge. The edge turns emerald on connection or at full charge. On battery power, it pulses amber below 20% and coral at 10% or less. When Kubo is visible, a charging sweep brings a quick smile and an emerald crown. Low charge warms the crown and lowers the visors. Five small ticks show charge in the expanded header. The notch omits percentage text in both views. Find the exact reading under **Control Panel → Appearance**.
+The **Horizon Power Edge** forms a **Beveled Diving Ribbon** along the lower rim. The two tapered tips travel equally far from the center and wrap up both corners at full charge. The edge turns emerald on connection or at full charge. On battery power, it pulses amber below 20% and coral at 10% or less. When Kubo is visible, a charging sweep brings a quick smile and an emerald crown. Low charge warms the crown and lowers the visors. Five small ticks show charge in the expanded header. The notch omits the computer’s battery percentage in both views. Find the exact reading under **Control Panel → Appearance**.
 
 Hover for 120 ms by default or click to open the panel. Moving away closes it except during QR sharing. A file drag opens **Shelf** immediately.
 
@@ -25,6 +25,7 @@ Hover for 120 ms by default or click to open the panel. Moving away closes it ex
 | Click QR in Shelf | Share the selection or all pinned files for five minutes. The phone can also send files back. |
 | Use the arrows or wheel | Cycle through enabled tabs. Over a scrollable file row the wheel scrolls cards. |
 | Open Weather or Prayer | Check current conditions or your next prayer and the five daily times. |
+| Open Live | Start a focus timer, set a music stop time, dismiss agent cards or safely eject a removable drive. |
 | Click the gear | Open the Kubost Control Panel. The tray offers the same shortcut. |
 | Left-click the tray icon | Toggle visibility. Right-click for the full menu, including Reload Config and Exit. |
 
@@ -37,7 +38,38 @@ Hover for 120 ms by default or click to open the panel. Moving away closes it ex
 | Music | See the current session and control album color, synced lyrics and online cover fallback. |
 | Shelf | Choose persistence, see the pinned count, clear the list with confirmation or open the configuration folder. |
 | Sky & Prayer | Select your city, enable weather and atmospheric motion, choose the prayer method and set the reminder. |
+| Live | Toggle USB & Eject alerts, the Caps Lock indicator, Bluetooth battery alerts and the coding agent monitor. |
 | About | Check the version, native technology and license, or open `config.toml`. |
+
+## Live
+
+Choose **Live** after Prayer. Pick **15m**, **25m** or **45m**, fine-tune with **−5** or **+5**, then press **Start**. Pause and resume at any time. Reset restores the selected duration. Turn on **Sleep music** to request a pause at the end if the current Windows media session is playing. The cyan ribbon counts down, then briefly shimmers green. The timer runs in this session and continues while the notch is hidden.
+
+A removable volume appears for 4.5 seconds with **Eject**. Hover to keep the button visible. Mounted removable drives also appear under **Activity**. If you see “Drive busy”, close open files and retry. Caps Lock changes appear for 1.8 seconds. A Bluetooth connection shows the battery for 3.5 seconds if the driver provides a valid reading. Opening Live also refreshes connected battery levels.
+
+### Send a local update
+
+With Kubost running, use the same Windows logon. For example, from the release directory in PowerShell run one of these commands.
+
+```powershell
+.\kubost.exe --notify "Build ready" --detail "All tests passed" --tone success
+.\kubost.exe --agent Codex --state working --summary "Checking tests" --step 3/5
+.\kubost.exe --agent Antigravity --state waiting
+.\kubost.exe --agent "Claude Code" --state done
+.\kubost.exe --clear-agent Codex
+```
+
+Use `info`, `success` or `warn` for tone and `working`, `waiting`, `done` or `error` for state. Waiting means “Needs input”. Summary and progress are optional. Exit code 0 means queued, 1 means delivery failed and 2 means invalid arguments. These commands never start a new UI or open a port. A local notification remains available with agent monitoring off.
+
+### Optional status hooks
+
+The monitor starts enabled. Kubost receives only statuses you explicitly send. It does not inspect coding tools or their histories. Configure your own local completion or progress hook to invoke a command above or atomically replace a UTF-8 file such as `%APPDATA%\kubost\agents\Codex.json` with this schema.
+
+```json
+{"name":"Codex","state":"working","summary":"Checking tests","step":3,"total":5}
+```
+
+Use a matching filename and name of up to 32 ASCII letters, digits, spaces, underscores or hyphens, starting with a letter or digit. Optional `updated_at` is Unix time in seconds. Omit it to use file modification time. Keep each message at or below 4 KiB. Never include prompts, secrets or private paths. Only the latest 16 agents appear. Use the page chip for more rows, × for one agent or Clear for all. Dismissing a card leaves the hook file alone. Working expires after 30 minutes without updates. Disable **Coding agent monitor** to stop the watcher and ignore agent messages.
 
 ## Local transfers
 
@@ -70,8 +102,8 @@ Kubost stores up to 250 lyric entries and 200 cover entries under `%APPDATA%\kub
 Use stable Rust with the Windows MSVC toolchain, Visual Studio C++ build tools and a Windows SDK. The SDK resource compiler embeds the executable icon when available. A missing compiler leaves the runtime icons available.
 
 ```powershell
-cargo build --release --offline --target-dir target/phase3a-release
-.\target\phase3a-release\release\kubost.exe
+cargo build --release --offline --target-dir target/phase3b-release
+.\target\phase3b-release\release\kubost.exe
 ```
 
 Offline builds require the crates in `Cargo.lock` to be present in the local Cargo cache. To populate a fresh cache on a connected build machine, run `cargo fetch --locked` once. Its UI uses Rust, Win32, DirectComposition, Direct2D, DirectWrite and Taffy.
@@ -103,6 +135,10 @@ dynamic_album_color = true
 hover_delay_ms = 120
 power_animations = true
 persist_shelf = true
+usb_alerts = true
+caps_alerts = true
+bluetooth_alerts = true
+agent_monitor = true
 ```
 
 Older style preferences are ignored and omitted on save. Choose a delay of 5, 10, 20 or 30 seconds and a scale of 90, 100, 115 or 130 percent. Hover delays are 80, 120 or 220 ms. Turning off power animations leaves the curved gauge visible. Changes apply immediately. After editing the file manually, choose **Reload Config** in the tray.

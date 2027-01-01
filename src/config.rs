@@ -61,6 +61,10 @@ pub struct Config {
     pub hover_delay_ms: u32,
     pub power_animations: bool,
     pub persist_shelf: bool,
+    pub usb_alerts: bool,
+    pub caps_alerts: bool,
+    pub bluetooth_alerts: bool,
+    pub agent_monitor: bool,
 }
 
 impl Default for Config {
@@ -88,6 +92,10 @@ impl Default for Config {
             hover_delay_ms: 120,
             power_animations: true,
             persist_shelf: true,
+            usb_alerts: true,
+            caps_alerts: true,
+            bluetooth_alerts: true,
+            agent_monitor: true,
         }
     }
 }
@@ -178,6 +186,10 @@ mod tests {
             hover_delay_ms: 220,
             power_animations: false,
             persist_shelf: false,
+            usb_alerts: false,
+            caps_alerts: false,
+            bluetooth_alerts: false,
+            agent_monitor: false,
             notch_shape: NotchShape::Floating,
             material: SurfaceMaterial::LiquidGlass,
             location_mode: LocationMode::Manual,

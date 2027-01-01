@@ -1,6 +1,8 @@
+pub mod agents;
 pub mod brand_icon;
 pub mod drag_drop;
 pub mod enrichment;
+pub mod hardware;
 mod http;
 pub mod icons;
 pub mod location;

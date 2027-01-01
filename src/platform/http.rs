@@ -117,7 +117,7 @@ fn request(
     let deadline = Instant::now() + Duration::from_secs(15);
     unsafe {
         let session = Handle::new(WinHttpOpen(
-            w!("Kubost/1.2.0 (+https://github.com/0neNopen/kubost)"),
+            w!("Kubost/1.3.0 (+https://github.com/0neNopen/kubost)"),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             PCWSTR::null(),
             PCWSTR::null(),

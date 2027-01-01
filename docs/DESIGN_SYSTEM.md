@@ -1,4 +1,4 @@
-# Kubost 1.2.0 design system
+# Kubost 1.3.0 design system
 
 ## Surface and spacing
 
@@ -11,10 +11,10 @@ All dimensions below are device-independent pixels. Multiply Windows DPI by the 
 | Compact media | 208 × 32 | 20 × 20 cover, tinted clock or Kubo, and three 2.7-wide bars. |
 | Compact lyrics | 356 × 32 | Cover, a single ellipsized line, 12-unit clock and equalizer. |
 | Expanded Music with lyrics | 460 × 224 | Add two lyric rows between controls and the shifted timeline. |
-| Expanded | 460 × 206 | Up to four segments on the left, utility and a vector gear on the right. |
+| Expanded | 460 × 206 | Up to five segments on the left, utility and a vector gear on the right. |
 | Shelf | Four 96 × 92 cards, gaps of 8 | Put the checkbox at top left and × at top right. Keep filename and size on separate lines. |
 | Music | 64 × 64 cover with radius 12 | One title, one artist, three controls and a 3-high timeline. |
-| Control Panel | 640 × 460 client area | Six sections share a 174-wide sidebar and a 466-wide content pane. |
+| Control Panel | 640 × 460 client area | Seven sections share a 174-wide sidebar and a 466-wide content pane. |
 
 Use Segoe UI with semibold emphasis, tabular numerals, single-line clipping and DirectWrite character ellipsis. Primary text and motion geometry use `#EFF2F7`, secondary text `#AAAAB4` and small details `#92929E`.
 
@@ -26,7 +26,7 @@ Layer the Liquid Glass material over native backdrop blur when possible. Use a r
 
 ## Expanded navigation and sky
 
-The header has a segmented switcher for Shelf, Music, Weather and Prayer in that order. Remove disabled segments and dots. The side arrows sit in dedicated gutters. Active indicators measure 16 × 4. Reserve space for Kubo between navigation and time.
+The header has a segmented switcher for Shelf, Music, Weather, Prayer and Live in that order. Remove disabled segments and dots. The side arrows sit in dedicated gutters. Active indicators measure 16 × 4. Reserve space for Kubo between navigation and time.
 
 Use a white QR card with four clear modules and whole-pixel module pitch at rest. Separate QR from the selection and removal controls. A sapphire drag highlight follows a lower contour that leans by at most four units. A 480 ms ripple radiates from the pointer or the center for phone uploads.
 
@@ -40,7 +40,7 @@ Draw the **Beveled Diving Ribbon** as a closed Direct2D fill. Use the shell itse
 
 Inset the inner edge 2.2 along the inward normal. Over the last `min(14, 0.38 × span)` on each end, reduce thickness linearly to zero at the outer rim. This produces a triangular bevel on the flat and follows the normal around each bend. Ease opacity to zero in eight steps per tip. Apply the same treatment to a full white track at 7% opacity. At zero only the track remains. Keep the sweeps and double heartbeat inside the active fill.
 
-Hide power details if Windows supplies no battery reading. Five 2.2 × 9 rounded Precision Micro-Ticks in the expanded header are separated by 1.8. Each represents 20 percentage points and fills from the bottom. Neither compact nor expanded utility contains percentage text.
+Hide power details if Windows supplies no battery reading. Five 2.2 × 9 rounded Precision Micro-Ticks in the expanded header are separated by 1.8. Each represents 20 percentage points and fills from the bottom. Neither compact nor expanded utility contains the host charge as percentage text. Connected accessories can show percentages.
 
 | Reading | Fill and motion |
 | --- | --- |
@@ -50,6 +50,14 @@ Hide power details if Windows supplies no battery reading. Five 2.2 × 9 rounded
 | Discharging at 0–10% | Coral `#FF453A`. Two beats in 600 ms every 4.5 seconds. |
 
 Lift the color of the short ribbon during each heartbeat. With `power_animations` off, keep the static reading and warning posture. Keep this geometry and the power effects during compact media. Use a 1.9 DIP core on the sliver. Bound its ears by 42% of height. Cap its lower radius by the remaining height with a four-unit floor. Draw no text, art or Kubo in the sliver. The native region ends at the same lower edge.
+
+## Live surfaces
+
+Use the original 460 × 206 expanded shell. Place five segments of 49, 50, 64, 56 and 44 units in sequence from x = 32. Keep a separate Kubo slot at x = 304, clock at 348, five ticks from 397 and gear at 428. Share hit geometry with drawing. A hairline at x = 235 separates 32-unit tabular timer digits and controls from three activity rows. Include the drive letter even when the name is clipped. Dim the backing behind colored Live text in Liquid Glass.
+
+Keep alerts on one line at 32 units high. USB reserves a 54 × 22 Eject chip. Caps Lock uses amber for on and silver for off. Bluetooth shows an outlined cell and the accessory charge, with coral through 10%, amber through 25% and mint above. Agent dots are blue for working, amber for waiting, emerald for done and coral for error. Completion and attention give the contour one 720 ms Edge Light pulse.
+
+During countdown use a cyan fill along the existing bevel with span proportional to remaining seconds. Keep the clock and countdown separate, retaining album art during playback. Restore power on pause, reset or completion. Finish with a single 1.1-second emerald sweep and a six-second message. Keep the maximized sliver text-free.
 
 ## Lyrics and artwork
 
@@ -77,10 +85,11 @@ Sapphire `#0A84FF` identifies the drop zone and selection. Selected cards use a 
 Use `#09090C` for the sidebar, `#0D0D10` for the pane and `#131318` for grouped cards with a one-pixel white border at 7% opacity. Pair 16-unit vector icons with text and a muted selected capsule. All pages share the cube mark and version.
 
 - General groups startup, scale, fullscreen, `shrink_on_maximized`, `hover_delay_ms` (80, 120 or 220) and a guarded reset.
-- Appearance offers two shape and two material choices. It places a replayable miniature bezel above the delay and power controls. Cycle wake, listening and sleep on replay. The live status row is the only battery percentage label.
+- Appearance offers two shape and two material choices. It places a replayable miniature bezel above the delay and power controls. Cycle wake, listening and sleep on replay. The power status row is the only host battery percentage label.
 - Music groups dynamic color, opt-in `show_synced_lyrics` and default-on `online_album_art`. Include the provider disclosure and session card.
 - Shelf presents `persist_shelf`, the count, guarded clear and a folder shortcut.
 - Sky & Prayer provides location, city selection and search, weather switches, prayer methods and advance reminders.
+- Live presents four switches above two local command examples. Keep the seven 38-high sidebar targets on 44-unit centers.
 - About enlarges the cube above the version, technology, license and file shortcut.
 
 ## Review

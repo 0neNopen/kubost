@@ -4,6 +4,16 @@ Security fixes target the latest 1.x release. Use the repository’s private vul
 
 Include the affected version, Windows build, impact, reproduction steps with disposable files and any proposed fix in the private report.
 
+## Live in 1.3.0
+
+The CLI sends a maximum 4 KiB message to a window on the interactive desktop using Windows same-logon memory protection. Other processes in the same logon can send or impersonate status updates. Treat on-screen text as untrusted. No Live message can request ejection, media control, file launch or command execution. This channel opens no socket. Command lines can be visible to other software and shell history. Keep prompts, tokens, paths and personal data out of titles, details and summaries.
+
+Monitoring starts enabled. Only explicitly supplied status drops under `%APPDATA%\kubost\agents` are read. Producer-owned JSON files are plaintext and remain on disk after dismissal. Restrict writes to your account and disable the monitor to stop watching and clear cards. Kubost never needs an agent’s own profile, prompt history or credentials.
+
+The optional raw keyboard sink inspects only the virtual key needed to recognize Caps Lock, discards other input immediately and unregisters on disable. No input history is kept. Hardware reads and safe ejection run on a worker. Close open files before using Eject. A busy result means removal was not confirmed. Check Windows before unplugging a device.
+
+Use the isolated probe under `target/phase3b-release` for review. It uses synthetic hardware, media and agent data with its own window and temporary directory.
+
 ## Local trust boundaries
 
 Kubost runs in the interactive user session. It observes the last input timestamp and primary window geometry. It does not record keys or pointer history. Windows media controls work locally. Online album art fallback is enabled by default. Synced lyrics are opt-in. See [Music and privacy](README.md#music-and-privacy) for the metadata sent to each provider. Switch both features off to disable music requests. Treat the lyric and artwork caches as private listening history. Their hashed filenames are not encryption.

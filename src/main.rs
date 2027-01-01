@@ -2,12 +2,16 @@
 use kubost::{
     config::{self, Config},
     core::{
+        agents::Message,
         events::{AppEvent, TrayCommand},
-        state::{Mode, Tab, NEVER},
+        live::Hardware,
+        state::{Mode, Tab},
     },
     platform::{
+        agents,
         drag_drop::{register_drop_target, start_file_drag_out, DropTargetGuard},
         enrichment::Enrichment,
+        hardware,
         icons::IconWorker,
         location::{self, SkyWorker},
         media::MediaWorker,
@@ -70,6 +74,11 @@ fn shelf_escape(shelf: &mut Shelf) -> bool {
     dismiss
 }
 struct App {
+    notifications: hardware::DeviceNotifications,
+    keyboard: hardware::Keyboard,
+    devices: hardware::Worker,
+    usb_enabled: bool,
+    drops: Option<agents::Watcher>,
     drop_target: DropTargetGuard,
     icons: IconWorker,
     media: MediaWorker,
@@ -93,6 +102,26 @@ struct App {
     exit: bool,
 }
 impl App {
+    fn sync_live(&mut self) {
+        let cfg = &self.r.state.config;
+        self.keyboard.enable(self.r.window.hwnd, cfg.caps_alerts);
+        self.notifications
+            .enable(self.r.window.hwnd, cfg.bluetooth_alerts);
+        if self.usb_enabled != cfg.usb_alerts {
+            self.usb_enabled = cfg.usb_alerts;
+            if self.usb_enabled {
+                self.devices.mounted()
+            }
+        }
+        if cfg.agent_monitor && self.drops.is_none() {
+            self.drops =
+                agents::Watcher::start(self.dir.join("agents"), self.tx.clone(), self.r.window.hwnd)
+        } else if !cfg.agent_monitor {
+            self.drops = None
+        }
+        self.r.state.live.sync(cfg);
+        self.r.state.next = 0;
+    }
     fn refresh_monitor(&mut self) {
         let panel = self
             .prefs
@@ -163,6 +192,33 @@ impl App {
     }
     fn event(&mut self, event: AppEvent, now: u64) -> Result<()> {
         match event {
+            AppEvent::CapsLockChanged(on) => {
+                if self.r.state.config.caps_alerts {
+                    self.r.state.live.caps(now, on);
+                    self.r.state.next = 0;
+                }
+            }
+            AppEvent::Live(msg) => {
+                if self.r.state.config.agent_monitor || matches!(msg, Message::Notify { .. }) {
+                    self.r.state.live.message(now, location::epoch(), msg);
+                    self.r.state.next = 0;
+                }
+            }
+            AppEvent::Hardware(event) => {
+                let s = &mut self.r.state;
+                if matches!(event, Hardware::Ejected(..)) {
+                    s.live.pending = None
+                }
+                let enabled = if matches!(event, Hardware::Batteries(_)) {
+                    s.config.bluetooth_alerts
+                } else {
+                    s.config.usb_alerts
+                };
+                if enabled {
+                    s.live.hardware(now, event);
+                    s.next = 0;
+                }
+            }
             AppEvent::IconLoaded {
                 path,
                 width,
@@ -302,6 +358,7 @@ impl App {
         }
     }
     fn sync_config(&mut self, save: bool) -> Result<()> {
+        self.sync_live();
         self.sky_at = 0;
         if !self.r.state.config.weather_enabled {
             self.r.state.sky.weather = None
@@ -437,11 +494,20 @@ impl App {
     }
     fn click(&mut self, hit: Hit, now: u64) -> Result<()> {
         match hit {
-            Hit::Compact => self.r.state.open(if self.r.state.playing {
-                Tab::Music
-            } else {
-                self.r.state.tab
-            }),
+            Hit::Compact => self.r.state.open(self.r.state.compact_target(now)),
+            Hit::Timer(ctrl) => self.r.state.live.timer.apply(ctrl, now),
+            Hit::Dismiss(id) => self.r.state.live.dismiss(id),
+            Hit::MoreLive => self.r.state.live.next_page(),
+            Hit::Eject(id) => {
+                let live = &mut self.r.state.live;
+                if self.r.state.config.usb_alerts
+                    && live.pending.is_none()
+                    && live.drives.iter().any(|d| d.id == id)
+                {
+                    live.pending = Some(id);
+                    self.devices.eject(id)
+                }
+            }
             Hit::Tab(tab) => {
                 self.r.state.open(tab);
                 self.r.shelf.armed_until = None;
@@ -495,6 +561,11 @@ impl App {
                 x,
                 y - self.r.top(),
             )
+        } else if let Some(id) = self.r.state.live.usb().filter(|_| {
+            !matches!(self.r.state.mode, Mode::Sliver | Mode::Boot)
+                && layout::PILL_EJECT.contains(x, y - self.r.top())
+        }) {
+            Some(Hit::Eject(id))
         } else {
             Some(Hit::Compact)
         };
@@ -582,6 +653,17 @@ impl App {
             return self.settings_event(&m, now);
         }
         match m.message {
+            hardware::DEVICES => {
+                let mask = m.lParam.0 as u32;
+                if mask != 0 {
+                    if self.usb_enabled {
+                        self.devices
+                            .volume(mask, m.wParam.0 as u32 == DBT_DEVICEARRIVAL)
+                    }
+                } else if self.r.state.config.bluetooth_alerts {
+                    self.devices.bluetooth()
+                }
+            }
             window::CLOSE => self.exit = true,
             window::SYSTEM => self.clock_at = 0,
             window::DISPLAY => {
@@ -658,13 +740,16 @@ impl App {
         Ok(())
     }
     fn update(&mut self, now: u64) -> Result<u64> {
-        let mut due = NEVER;
+        if let Some(cmd) = self.r.state.live.finish(now, self.r.media.is_playing) {
+            self.media.sleep_command(cmd)
+        }
+        let mut due = self.r.state.live.deadline(now, false);
         // Explorer may still be starting at sign-in. TaskbarCreated can
         // also arrive before the notification area accepts additions.
         if self.tray.is_none() {
             self.tray = TrayIcon::create(self.r.window.hwnd).ok();
             if self.tray.is_none() {
-                due = now + 2500;
+                due = due.min(now + 2500);
             }
         }
         if self.watch.fallback_needed() {
@@ -763,7 +848,15 @@ impl App {
         } else {
             system::idle_ms()
         };
-        Ok(due.min(self.r.advance(now, idle)?))
+        let prior = self.r.state.mode;
+        due = due.min(self.r.advance(now, idle)?);
+        if self.r.state.mode == Mode::Expanded(Tab::Live)
+            && prior != self.r.state.mode
+            && self.r.state.config.bluetooth_alerts
+        {
+            self.devices.bluetooth();
+        }
+        Ok(due)
     }
 }
 fn dragged(a: (f32, f32), b: (f32, f32)) -> bool {
@@ -792,7 +885,13 @@ fn run() -> Result<()> {
     let icons = IconWorker::spawn(hwnd, tx.clone());
     icons.request_icons(r.shelf.entries.iter().map(|e| e.path.clone()).collect());
     r.state.window_state = system::primary_state([hwnd, HWND::default()], Default::default());
+    let inbox = agents::bind(hwnd);
     let mut app = App {
+        notifications: Default::default(),
+        keyboard: Default::default(),
+        devices: hardware::Worker::new(hwnd, tx.clone()),
+        usb_enabled: false,
+        drops: None,
         drop_target: register_drop_target(hwnd, tx.clone())?,
         icons,
         media: MediaWorker::spawn(hwnd, tx.clone()),
@@ -815,9 +914,13 @@ fn run() -> Result<()> {
         taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
         exit: false,
     };
+    app.sync_live();
     let start = Instant::now();
     let now = || start.elapsed().as_millis() as u64;
-    loop {
+    'dispatch: loop {
+        while let Ok(m) = inbox.try_recv() {
+            app.event(AppEvent::Live(m), now())?;
+        }
         while let Ok(e) = rx.try_recv() {
             app.event(e, now())?;
         }
@@ -825,8 +928,23 @@ fn run() -> Result<()> {
         window::schedule(hwnd, now(), due);
         let mut msg = MSG::default();
         unsafe {
-            if GetMessageW(&mut msg, None, 0, 0).0 <= 0 {
-                break;
+            loop {
+                if GetMessageW(&mut msg, None, 0, 0).0 <= 0 {
+                    return Ok(());
+                }
+                if msg.message != WM_INPUT {
+                    break;
+                }
+                let change = app.keyboard.input(msg.lParam);
+                if msg.wParam.0 == RIM_INPUT as usize {
+                    DefWindowProcW(msg.hwnd, msg.message, msg.wParam, msg.lParam);
+                }
+                // Unrelated keystrokes go straight back to GetMessage. Do not
+                // run update(), touch UI state or re-arm the window timer.
+                if let Some(event) = change {
+                    app.event(event, now())?;
+                    continue 'dispatch;
+                }
             }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
@@ -839,6 +957,18 @@ fn run() -> Result<()> {
     Ok(())
 }
 fn main() -> Result<()> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if !args.is_empty() {
+        let Some(msg) = args
+            .into_iter()
+            .map(|a| a.into_string().ok())
+            .collect::<Option<Vec<_>>>()
+            .and_then(|v| Message::parse(&v))
+        else {
+            std::process::exit(2)
+        };
+        std::process::exit(if agents::forward(&msg) { 0 } else { 1 })
+    }
     if cfg!(debug_assertions) {
         tracing_subscriber::fmt()
             .with_max_level(tracing::Level::WARN)

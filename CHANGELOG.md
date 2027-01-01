@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.0 · Phase 3B
+
+- Added Live after Prayer and a seventh Control Panel page with separate USB, Caps Lock, Bluetooth and coding agent switches.
+- Added removable drive alerts and background safe eject, a Caps Lock indicator and connected Bluetooth battery levels where Windows exposes them.
+- Added a focus countdown with a cyan diving ribbon, pause, presets, five-minute adjustments and optional music pause on completion.
+- Added same-logon notifications and coding agent updates via CLI or local JSON drops. Working entries expire after 30 minutes.
+- Extended the offline probe, gallery, idle measurements and five-tab GPU stress pass. The external dependency graph is unchanged. Release builds use `target/phase3b-release`.
+
 ## 1.2.0 · Phase 3A
 
 - Added independent Attached and Floating silhouettes and Obsidian and Liquid Glass materials, a floating sliver and pointer-driven reflections.

@@ -1,8 +1,11 @@
 use super::{layout::*, renderer::*};
 use crate::{
     core::{
+        agents::{Stage, Tone},
         events::MediaCommand,
+        live::{Kind, Pill, Row},
         state::{Frame, MediaState, Tab},
+        timer::Control,
     },
     platform::system::Status,
     shelf_store::Shelf,
@@ -75,6 +78,22 @@ pub(super) fn draw_at(c: &mut Canvas, s: &Scene, origin: (f32, f32), scale: f32)
     }
     if f.glass {
         c.liquid(&shell, h)?;
+        if f.live.overview.is_some() || f.live.pill.is_some() || f.live.compact_clock {
+            // Preserve the clear outer rim while giving colored status text a dark backing.
+            let smoke = rgb(0x050e1b);
+            c.linear(
+                &shell,
+                (0., 0.),
+                (0., h),
+                &[
+                    (0., smoke, 0.),
+                    (0.08, smoke, 0.44),
+                    (0.88, smoke, 0.54),
+                    (1., smoke, 0.),
+                ],
+                false,
+            )?;
+        }
         if let Some(x) = f.glint {
             c.wash(&shell, (CX + x, 0.), 47., rgb(0xf5faff), 0.165)?;
         }
@@ -135,6 +154,12 @@ pub(super) fn draw_at(c: &mut Canvas, s: &Scene, origin: (f32, f32), scale: f32)
         );
     })?;
     c.stroke(&rim, white, 0.11, c.px);
+    if let Some((kind, t)) = &f.live.pulse {
+        let ink = rgb(accent(kind, Tone::Success));
+        let glow = (PI * t).sin();
+        c.stroke(&rim, ink, 0.7 * glow, 1.8);
+        c.wash(&shell, (CX, h + 17.), f.w * 0.54, ink, 0.13 * glow)?;
+    }
     if media > 0. {
         c.stroke(&rim, f.tint, media * f.wash * 0.23, c.px)
     }
@@ -154,13 +179,18 @@ pub(super) fn draw_at(c: &mut Canvas, s: &Scene, origin: (f32, f32), scale: f32)
             );
         }
     }
+    let timer_edge =
+        f.live.clock.is_some_and(|v| v.running) || matches!(f.live.pulse, Some((Kind::Timer, _)));
+    if timer_edge && h > 6. {
+        super::power::horizon(c, f, r, s.status)?;
+    }
     if compact > 0. && h > 6. {
         let content = compact * super::super::core::motif::smooth((h - 20.) / 9.);
-        if f.edge_opacity > 0. {
+        if !timer_edge && f.edge_opacity > 0. {
             c.alpha = f.edge_opacity;
             super::power::horizon(c, f, r, s.status)?;
         }
-        if f.reminder && f.edge_opacity > 0. {
+        if !timer_edge && f.reminder && f.edge_opacity > 0. {
             c.wash(&shell, (CX, h + 12.), 86., rgb(0xeabe55), 0.15)?;
             c.stroke(&rim, rgb(0xffdb88), 0.54, 1.6);
             for d in [-1., 1.] {
@@ -185,7 +215,43 @@ pub(super) fn draw_at(c: &mut Canvas, s: &Scene, origin: (f32, f32), scale: f32)
                 );
             }
         }
-        if let Some(label) = &f.arrival {
+        if let Some(pill) = &f.live.pill {
+            c.alpha = content;
+            micro(c, pill, s.hover)?;
+        } else if f.live.compact_clock {
+            if let Some(clock) = f.live.clock {
+                c.alpha = content;
+                if f.media > 0.5 {
+                    artwork(c, s, art, 5.)?
+                }
+                let center = CX + 14. * f.media;
+                c.text(
+                    &s.status.clock,
+                    rect(center - 78., 3., 62., 24.),
+                    14,
+                    true,
+                    true,
+                    WHITE,
+                )?;
+                c.fill(rect(center - 6., 9., 1., 12.), 0.5, white, 0.18);
+                c.outline(rect(center + 9., 10., 11., 11.), 5.5, rgb(CYAN), 1., 1.3);
+                c.line(
+                    (center + 14.5, 10.),
+                    (center + 14.5, 14.),
+                    1.25,
+                    rgb(CYAN),
+                    1.,
+                );
+                c.text(
+                    &clock.display(),
+                    rect(center + 23., 3., 57., 24.),
+                    15,
+                    true,
+                    true,
+                    CYAN,
+                )?;
+            }
+        } else if let Some(label) = &f.arrival {
             c.alpha = content;
             c.text(
                 label,
@@ -203,7 +269,14 @@ pub(super) fn draw_at(c: &mut Canvas, s: &Scene, origin: (f32, f32), scale: f32)
             let label = content * (1. - f.companion) * (1. - f.strip);
             if label > 0. {
                 c.alpha = label;
-                utility(c, s, CX, 14.8, true)?;
+                c.text(
+                    &s.status.clock,
+                    rect(CX - 23., 2.8, 46., 24.),
+                    15,
+                    true,
+                    true,
+                    harmony(f, 0.18 * f.media),
+                )?;
             }
             if f.media > 0. {
                 c.alpha = content * f.media;
@@ -245,6 +318,7 @@ pub(super) fn draw_at(c: &mut Canvas, s: &Scene, origin: (f32, f32), scale: f32)
             Tab::Music => music(c, s)?,
             Tab::Weather => super::sky::weather(c, f)?,
             Tab::Prayer => super::sky::prayer(c, f)?,
+            Tab::Live => live_panel(c, s)?,
         }
         super::sky::navigation(c, s)?;
     }
@@ -277,6 +351,310 @@ pub(super) fn draw_at(c: &mut Canvas, s: &Scene, origin: (f32, f32), scale: f32)
     Ok(())
 }
 
+const CYAN: u32 = 0x6cd9ff;
+const MINT: u32 = 0x50e2a0;
+const AMBER: u32 = 0xffbd59;
+const CORAL: u32 = 0xff776d;
+fn stage_color(stage: Stage) -> u32 {
+    match stage {
+        Stage::Working => 0x63acff,
+        Stage::Waiting => AMBER,
+        Stage::Done => MINT,
+        Stage::Error => CORAL,
+    }
+}
+fn battery_color(n: u8) -> u32 {
+    match n {
+        0..=10 => CORAL,
+        11..=25 => AMBER,
+        _ => MINT,
+    }
+}
+fn accent(kind: &Kind, tone: Tone) -> u32 {
+    match kind {
+        Kind::Agent(_, stage) => stage_color(*stage),
+        Kind::Bluetooth(n) => battery_color(*n),
+        Kind::Caps(false) => 0xcfd4dc,
+        _ => match tone {
+            Tone::Info => CYAN,
+            Tone::Success => MINT,
+            Tone::Warn => AMBER,
+        },
+    }
+}
+fn dot(c: &Canvas, x: f32, y: f32, ink: u32) {
+    c.fill(rect(x - 5., y - 5., 10., 10.), 5., rgb(ink), 0.12);
+    c.fill(rect(x - 2.6, y - 2.6, 5.2, 5.2), 2.6, rgb(ink), 1.);
+}
+fn chip(c: &mut Canvas, r: Rect, title: &str, ink: u32, hover: bool) -> Result<()> {
+    c.fill(r, r.h / 2., rgb(ink), if hover { 0.23 } else { 0.105 });
+    c.text(title, r, 11, true, true, ink)
+}
+fn micro(c: &mut Canvas, p: &Pill, hover: Option<Hit>) -> Result<()> {
+    let left = CX - p.width() / 2.;
+    let ink = accent(&p.kind, p.tone);
+    let end = if let Kind::Usb(id) = p.kind {
+        chip(c, PILL_EJECT, "Eject", CYAN, hover == Some(Hit::Eject(id)))?;
+        PILL_EJECT.x - 6.
+    } else {
+        CX + p.width() / 2. - 13.
+    };
+    let start = if let Kind::Bluetooth(level) = p.kind {
+        c.outline(rect(left + 19., 11., 16., 9.), 2.4, rgb(ink), 0.9, 1.);
+        c.fill(rect(left + 36., 13.5, 1.5, 4.), 0.75, rgb(ink), 0.9);
+        c.fill(
+            rect(left + 21., 13., 12. * level as f32 / 100., 5.),
+            1.,
+            rgb(ink),
+            1.,
+        );
+        left + 43.
+    } else {
+        dot(c, left + 19., 15.5, ink);
+        left + 29.
+    };
+    // Long display names must never ellipsize a drive letter or the charge.
+    let suffix = match p.kind {
+        Kind::Usb(_) if p.title.len() > 21 => p
+            .title
+            .rsplit_once(" (")
+            .map(|(prefix, tail)| (prefix, format!("({tail}"))),
+        Kind::Bluetooth(_) if p.title.len() > 23 => p
+            .title
+            .rsplit_once(" · ")
+            .map(|(prefix, tail)| (prefix, format!("· {tail}"))),
+        _ => None,
+    };
+    if let Some((prefix, tail)) = suffix {
+        c.text(
+            prefix,
+            rect(start, 2., end - start - 49., 26.),
+            13,
+            true,
+            false,
+            WHITE,
+        )?;
+        return c.text(&tail, rect(end - 47., 2., 47., 26.), 13, true, true, WHITE);
+    }
+    c.text(
+        &p.title,
+        rect(start, 2., end - start, 26.),
+        13,
+        true,
+        true,
+        if matches!(p.kind, Kind::Caps(_)) {
+            ink
+        } else {
+            WHITE
+        },
+    )
+}
+fn live_panel(c: &mut Canvas, s: &Scene) -> Result<()> {
+    let (Some(view), Some(clock)) = (&s.frame.live.overview, s.frame.live.clock) else {
+        return Ok(());
+    };
+    c.line((235., 55.), (235., 181.), c.px, rgb(WHITE), 0.105);
+    if let Some(p) = &s.frame.live.pill {
+        c.text(
+            &p.title,
+            TIMER_TITLE,
+            11,
+            true,
+            true,
+            accent(&p.kind, p.tone),
+        )?;
+    } else {
+        c.text("Focus timer", TIMER_TITLE, 11, true, true, SECONDARY)?;
+    }
+    c.text(
+        &clock.display(),
+        DIGITS,
+        32,
+        true,
+        true,
+        if clock.running { CYAN } else { WHITE },
+    )?;
+    for (ctrl, r, label) in TIMER_BUTTONS {
+        let hover = s.hover == Some(Hit::Timer(ctrl));
+        let active = match ctrl {
+            Control::Preset(n) => n == clock.minutes,
+            Control::Sleep => clock.sleep_music,
+            Control::Toggle => true,
+            _ => false,
+        };
+        let primary = ctrl == Control::Toggle;
+        let ink = if active { CYAN } else { WHITE };
+        c.fill(
+            r,
+            r.h * 0.5,
+            rgb(ink),
+            if primary {
+                if hover {
+                    1.
+                } else {
+                    0.91
+                }
+            } else if hover {
+                0.18
+            } else if active {
+                0.135
+            } else {
+                0.065
+            },
+        );
+        let label = match ctrl {
+            Control::Toggle if clock.running => "Pause",
+            Control::Sleep if clock.sleep_music => "Sleep music  ·  On",
+            Control::Sleep => "Sleep music  ·  Off",
+            _ => label,
+        };
+        c.text(
+            label,
+            r,
+            11,
+            true,
+            true,
+            if primary {
+                0x061a24
+            } else if active {
+                ink
+            } else {
+                SECONDARY
+            },
+        )?;
+    }
+    c.text("Activity", ACTIVITY, 12, true, false, WHITE)?;
+    if view.has_agents {
+        chip(
+            c,
+            CLEAR,
+            "Clear",
+            WHITE,
+            s.hover == Some(Hit::Dismiss(None)),
+        )?
+    }
+    if view.pages > 1 {
+        chip(
+            c,
+            MORE,
+            &format!("{}/{} ›", view.page + 1, view.pages),
+            CYAN,
+            s.hover == Some(Hit::MoreLive),
+        )?
+    }
+    if view.rows.is_empty() {
+        c.outline(rect(337., 95., 22., 22.), 11., rgb(SECONDARY), 0.6, 1.25);
+        c.line((343., 106.), (347., 110.), 1.6, rgb(SECONDARY), 1.);
+        c.line((347., 110.), (354., 102.), 1.6, rgb(SECONDARY), 1.);
+        c.text(
+            "All quiet",
+            rect(248., 120., 200., 25.),
+            14,
+            true,
+            true,
+            WHITE,
+        )?;
+        c.text(
+            "No agents or devices",
+            rect(248., 144., 200., 19.),
+            11,
+            false,
+            true,
+            SECONDARY,
+        )?;
+    }
+    for (i, row) in view.rows.iter().enumerate() {
+        let r = live_row(i);
+        c.fill(r, 10., rgb(WHITE), 0.055);
+        let mid = r.center().1;
+        match row {
+            Row::Agent(id, a) => {
+                let ink = if s.frame.glass && a.state == Stage::Working {
+                    0xa1d6ff
+                } else {
+                    stage_color(a.state)
+                };
+                dot(c, r.x + 12., mid, ink);
+                c.text(
+                    &a.name,
+                    rect(r.x + 23., r.y, 146., 17.),
+                    12,
+                    true,
+                    false,
+                    WHITE,
+                )?;
+                let mut text = a.label();
+                if !a.summary.is_empty() {
+                    text.push_str(" · ");
+                    text.push_str(&a.summary)
+                }
+                c.text(
+                    &text,
+                    rect(r.x + 23., r.y + 16., 146., 16.),
+                    10,
+                    true,
+                    false,
+                    ink,
+                )?;
+                let close = dismiss(i);
+                if s.hover == Some(Hit::Dismiss(Some(*id))) {
+                    c.fill(close, 12., rgb(WHITE), 0.09)
+                }
+                c.text("×", close, 16, false, true, SECONDARY)?;
+            }
+            Row::Drive(d) => {
+                let x = r.x + 10.;
+                c.outline(rect(x, mid - 6., 9., 12.), 2., rgb(CYAN), 1., 1.2);
+                c.fill(rect(x + 2., mid + 2., 5., 1.5), 0.7, rgb(CYAN), 1.);
+                c.text(
+                    &format!("{}:  ·  {}", d.id.letter, d.label),
+                    rect(x + 16., r.y, 119., r.h),
+                    12,
+                    true,
+                    false,
+                    WHITE,
+                )?;
+                let label = if view.pending == Some(d.id) {
+                    "…"
+                } else {
+                    "Eject"
+                };
+                chip(
+                    c,
+                    live_action(i),
+                    label,
+                    CYAN,
+                    s.hover == Some(Hit::Eject(d.id)),
+                )?
+            }
+            Row::Battery(b) => {
+                let x = r.x + 14.;
+                for direction in [-1., 1.] {
+                    let p = (x + 4., mid + direction * 3.5);
+                    c.line((x, mid + direction * 7.), p, 1.25, rgb(SECONDARY), 1.);
+                    c.line(p, (x - 4., mid - direction * 3.5), 1.25, rgb(SECONDARY), 1.);
+                }
+                c.line((x, mid - 7.), (x, mid + 7.), 1.25, rgb(SECONDARY), 1.);
+                c.text(
+                    &b.name,
+                    rect(r.x + 26., r.y, 119., r.h),
+                    12,
+                    true,
+                    false,
+                    WHITE,
+                )?;
+                chip(
+                    c,
+                    live_action(i),
+                    &format!("{}%", b.level),
+                    battery_color(b.level),
+                    false,
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
 fn harmony(f: &Frame, factor: f32) -> u32 {
     let [r, g, b] = crate::core::color::mix(rgb(WHITE), f.tint, factor * f.wash)
         .map(|x| (x * 255.).round() as u32);
@@ -320,35 +698,9 @@ fn line_transition(c: &mut Canvas, f: &Frame, r: Rect, next: bool, compact: bool
         Ok(())
     })
 }
-fn utility(c: &mut Canvas, s: &Scene, center: f32, y: f32, compact: bool) -> Result<()> {
-    let (font, clock) = if compact { (15, 46.) } else { (13, 40.) };
-    let extra = if !compact && s.status.battery.is_some() {
-        28.
-    } else {
-        0.
-    };
-    let left = center - (clock + extra) * 0.5;
-    c.text(
-        &s.status.clock,
-        rect(left, y - 12., clock, 24.),
-        font,
-        true,
-        true,
-        if compact {
-            harmony(s.frame, 0.18 * s.frame.media)
-        } else {
-            WHITE
-        },
-    )?;
-    if !compact {
-        super::power::ticks(c, left + clock + 9., y, s.status);
-    }
-    Ok(())
-}
-
 fn header(c: &mut Canvas, s: &Scene) -> Result<()> {
     let tabs = crate::core::state::tabs(s.frame.weather_tab, s.frame.prayer_tab);
-    let n = 2 + usize::from(s.frame.weather_tab) + usize::from(s.frame.prayer_tab);
+    let n = 3 + usize::from(s.frame.weather_tab) + usize::from(s.frame.prayer_tab);
     let last = TABS[n - 1];
     let glass = rect(29., 9., last.x + last.w - 26., 32.);
     c.fill(glass, 15.5, rgb(WHITE), 0.055);
@@ -373,7 +725,7 @@ fn header(c: &mut Canvas, s: &Scene) -> Result<()> {
     if let Some(p) = s.frame.shelf_pose {
         super::kinetic::kubo(
             c,
-            (303., 24.),
+            KUBO.center(),
             8.8,
             p,
             0.,
@@ -381,7 +733,8 @@ fn header(c: &mut Canvas, s: &Scene) -> Result<()> {
             rgb(BLUE),
         )?;
     }
-    utility(c, s, 382., 24.5, false)?;
+    c.text(&s.status.clock, CLOCK, 13, true, true, WHITE)?;
+    super::power::ticks(c, TICKS.x, TICKS.center().1, s.status);
     if s.hover == Some(Hit::Gear) {
         c.fill(GEAR, 14., rgb(WHITE), 0.09)
     }
@@ -745,7 +1098,7 @@ mod tests {
                     code: 61,
                 });
                 state.update_prayer(2000, 20000 * 1440 + 810);
-                for (i, tab) in [Tab::Shelf, Tab::Weather, Tab::Prayer]
+                for (i, tab) in [Tab::Shelf, Tab::Weather, Tab::Prayer, Tab::Live]
                     .into_iter()
                     .enumerate()
                 {

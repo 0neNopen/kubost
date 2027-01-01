@@ -1,4 +1,4 @@
-# Kubost 1.2.0 architecture
+# Kubost 1.3.0 architecture
 
 ## Ownership
 
@@ -6,6 +6,9 @@ The main thread holds the single-instance mutex and initializes an OLE STA. It c
 
 | Component | Responsibility |
 | --- | --- |
+| `src/core/agents.rs`, `src/core/live.rs`, `src/core/timer.rs` | Validate status inputs, derive transient and activity views, and schedule countdown boundaries. |
+| `src/platform/agents.rs` | Deliver same-logon window messages and observe a bounded status folder. |
+| `src/platform/hardware.rs` | Filter raw input, decode broadcasts, query PnP and serialize removable volume operations. |
 | `src/core/state.rs` | Derive a mode, continuous frame values and the next deadline from monotonic time, input age and explicit events. |
 | `src/core/motif.rs` | Schedule Kubo’s seeded gestures. Compose Kubo’s boot, motion, sleep and power expressions in `Pose`. |
 | `src/core/power.rs` | Convert power transitions to timed completion, surge and heartbeat effects. |
@@ -20,9 +23,8 @@ The main thread holds the single-instance mutex and initializes an OLE STA. It c
 | `src/platform/icons.rs` | Extract Shell images on a separate STA. Normalize premultiplied BGRA and release temporary GDI objects. |
 | `src/platform/drag_drop.rs` | Implement the drop target, data object, format enumeration and drop source. |
 | `src/ui/ribbon.rs` | Coalesce updates, manage image lifetimes and present changed frames. |
-| `src/ui/settings_window.rs` | Own the Control Panel, six page layouts, shared targets, preview deadlines and confirmation state. |
+| `src/ui/settings_window.rs` | Own the Control Panel, seven page layouts, shared targets, preview deadlines and confirmation state. |
 | `src/ui/layout.rs` | Share logical positions between hit-testing and drawing. Taffy distributes the four Shelf columns. |
-
 | `src/core/qr.rs` and `src/platform/qr_transfer.rs` | Encode byte data at level M and handle one temporary browser session. |
 | `src/core/weather.rs` and `src/platform/location.rs` | Map forecast fields, resolve cities, cache HTTPS data and resolve UTC offsets with Windows ICU. |
 | `src/core/prayer.rs` and `src/ui/sky.rs` | Compute offline solar events and draw the forecast, arc, navigation and QR. |
@@ -34,9 +36,27 @@ Worker channels carry owned values. A posted wake message releases the UI from G
 
 State priority is hidden, expanded, maximized sliver, boot, compact media including its grace period, then stillness or active utility. Spring segments use a closed-form critically damped response and settle to exact endpoints. The scheduler requests 16 ms updates only during motion and playing bars. Expanded playback without lyrics advances available elapsed time at one-second intervals. An active lyric holds EQ and progress steady between transitions. The sliver uses a 420 ms music pulse every 7.2 seconds. Clock updates align with minute boundaries and power broadcasts can request an earlier sample.
 
-The frame deadline is the earliest pending spring, motif or charge event. Idle uses a separate 250 ms `GetLastInputInfo` check between bursts. Unchanged input can return a deadline without rebuilding a frame. Panel expansion and hidden states suspend compact effects. Playback keeps power events active. No raw input registration, keyboard hook or pointer hook is involved. After a fullscreen slide, the ribbon has no pending timer. Out-of-context accessibility events detect restoration. If notification registration fails the dispatcher falls back to a one-second monitor check.
+The frame deadline is the earliest pending spring, motif or charge event. Idle uses a separate 250 ms `GetLastInputInfo` check between bursts. Unchanged input can return a deadline without rebuilding a frame. Panel expansion and hidden states suspend compact effects. Playback keeps power events active. Only the optional Caps Lock indicator uses raw input. There are no keyboard or pointer hooks. After a fullscreen slide, the ribbon has no visual timer. The dispatcher still honors a running timer’s end and stale agent expiry. Out-of-context accessibility events detect restoration. If notification registration fails the dispatcher falls back to a one-second monitor check.
 
 The seeded scheduler picks a look with a blink, a hopping quarter turn, a double blink or a stretch. Gestures last 320–500 ms with 4.5–8.5 seconds at rest. After 180 seconds the state interpolates into sleep and switches to 840 ms breaths separated by 9–13 seconds. `Pose::express` applies warning pitch and partial lid closure, or a smile and lift using the existing surge or completion time. Mood has no timer of its own. Sampling stops on the exact resting frame.
+
+## Live inputs and scheduling
+
+The timer stores monotonic milliseconds, an optional end and a selected duration. Pause preserves sub-second time. Remaining seconds round upward. Only the next second boundary changes the countdown and contour. Suppress compact lyric movement, EQ and companion animation while they are covered. The dispatcher consumes completion once. It submits `MediaCommand::TogglePlayPause` only if Sleep music is set and the current media state is playing. The SMTC worker checks the session again before sending. The confirmation indicates the request, and the player can decline. Reset and pause restore the battery edge.
+
+The window procedure copies a volume mask during WM_DEVICECHANGE. A single worker enumerates mounted letters on enable, then handles arrival and removal masks in order. Only DRIVE_REMOVABLE with readable volume metadata qualifies. Press and release must match the same letter and serial. Revalidate the volume, disk number and mount before locking. FSCTL_LOCK_VOLUME precedes FSCTL_DISMOUNT_VOLUME, IOCTL_STORAGE_MEDIA_REMOVAL with prevention disabled and IOCTL_STORAGE_EJECT_MEDIA. Lock or dismount failure stops immediately. Check that the disk layout has a single populated partition before any direct dismount. If the layout is unknown or shared, direct writable access is denied or media ejection is unsupported, close all handles before asking Configuration Manager to eject the matched disk’s single-child USB parent. Respect all vetoes. No forced removal.
+
+WM_DEVICECHANGE device-tree changes, registered BLE, GATT and audio interface notifications and opening Live schedule a coalesced Bluetooth snapshot. SetupDiGetClassDevsW enumerates present nodes. Read the Bluetooth battery property with CM_Get_DevNode_PropertyW and accept one byte from 0 through 100. Query the device container’s connection flag, collapse duplicate service nodes by container and show only newly observed connections as pills. There is no BLE scan loop.
+
+The Caps Lock switch registers keyboard usage 6 on usage page 1 with RIDEV_INPUTSINK. RIDEV_REMOVE unregisters with a null target. In the message pump, WM_INPUT reads a stack RAWINPUT. Other keys return directly to GetMessage without translating, scheduling or allocating. Only VK_CAPITAL can call GetKeyState and a changed toggle bit emits CapsLockChanged. Foreground input retains the required DefWindowProc cleanup.
+
+## Local notifications and status hooks
+
+CLI mode parses arguments before the instance lock, profile, logger or UI. Serialize a validated message as UTF-8 JSON padded to 16-byte blocks, at most 4096 bytes. CryptProtectMemory scopes delivery to the same Windows logon. SendMessageTimeoutW addresses `Kubost.Ribbon` on the current desktop with a 750 ms timeout. The receiving procedure copies the tagged WM_COPYDATA bytes synchronously, unprotects and validates them, then queues at most 32 messages for the dispatcher. Only status, notification and clear actions exist. The probe uses a different class and injects its own HWND.
+
+A producer can invoke `kubost.exe --agent Codex --state working --step 3/5` or publish `Codex.json` by renaming a sibling temporary file into `%APPDATA%\kubost\agents`. See the [hook example](../README.md#optional-status-hooks). Required fields are name and state. Optional fields are summary, paired step and total, and updated_at in Unix seconds. Use a total of 1–9999 and a step of 0 through total. Missing timestamps use file modification time. Ignore stale drops at 30 minutes, reserved names, reparse points, unknown fields and oversized data. Keep summaries to 120 characters and titles to 64. Strip controls and directional overrides.
+
+The worker arms overlapped ReadDirectoryChangesW before taking a nonrecursive snapshot of up to 128 directory entries. Compare validated snapshots to avoid replay on unrelated writes. An explicit stop event cancels pending I/O, waits for completion and joins before releasing handles. Disabling the monitor stops both agent channels and clears memory. Dismissal never modifies producer files. No prompts are collected, no message bodies are logged and no network listener is needed.
 
 ## Primary window state
 
@@ -44,7 +64,7 @@ A zoomed captioned app is Maximized even if its DWM frame covers the monitor. On
 
 ## Control Panel
 
-General changes `hover_delay_ms` for the next pointer entry. The state machine uses a single dwell deadline. Click and OLE entry bypass it. Appearance renders the same compact scene at a translated origin. It reads the current status, shows exact charge and schedules a short preview only on replay through wake, headphones and sleep. `power_animations = false` cancels charge event deadlines without hiding the reading. Music reuses filtered `MediaState` updates. Shelf reads live membership and invalidates clear confirmation on changes. Sky & Prayer submits explicit city searches, and updates the local method and two optional tabs. About opens the config file through the shell.
+General changes `hover_delay_ms` for the next pointer entry. The state machine uses a single dwell deadline. Click and OLE entry bypass it. Appearance renders the same compact scene at a translated origin. It reads the current status, shows exact charge and schedules a short preview only on replay through wake, headphones and sleep. `power_animations = false` cancels charge event deadlines without hiding the reading. Music reuses filtered `MediaState` updates. Shelf reads live membership and invalidates clear confirmation on changes. Sky & Prayer submits explicit city searches, and updates the local method and two optional tabs. Live changes the four event preferences immediately. About opens the config file through the shell.
 
 Drawing and clicks use the same per-page rectangles. General reset and Shelf clear are separate actions with 3.5-second deadlines. Navigation cancels both. A closed Control Panel owns no presentation target or pending preview timer. The probe tracks application-owned composition targets independently of driver memory.
 
@@ -72,7 +92,7 @@ The attached profile and floating island interpolate with a spring. Use the same
 
 A BGRA D3D11 device feeds a premultiplied two-buffer DXGI composition swap chain. DirectComposition attaches the chain to a non-redirected HWND. Direct2D draws in DIPs with per-primitive antialiasing and grayscale DirectWrite text. A native region follows the animated profile with a small antialias margin. The overlay is topmost and non-activating.
 
-In compact music, the centered clock yields to Kubo after stillness or moves right when a lyric is active. The sliver suppresses all text. The Horizon Power Edge measures signed distance from the bottom center along the shell’s straight lip and circular arcs. The Beveled Diving Ribbon closes the outside path with an inset return path. Sample its curved portion at intervals of at most 0.4 DIP and include the exact tangent and taper breakpoints. Both 2.2 DIP edges taper to zero thickness and opacity. The track and active fill each use a single geometry. Project gradient stops from arc distance into brush space to keep symmetric sweeps and warning highlights inside the fill. Expanded utility uses five fractional ticks. Neither view formats a battery percentage.
+In compact music, the centered clock yields to Kubo after stillness or moves right when a lyric is active. The sliver suppresses all text. The Horizon Power Edge measures signed distance from the bottom center along the shell’s straight lip and circular arcs. The Beveled Diving Ribbon closes the outside path with an inset return path. Sample its curved portion at intervals of at most 0.4 DIP and include the exact tangent and taper breakpoints. Both 2.2 DIP edges taper to zero thickness and opacity. The track and active fill each use a single geometry. Project gradient stops from arc distance into brush space to keep symmetric sweeps and warning highlights inside the fill. Expanded utility uses five fractional ticks. Neither view formats a host battery percentage.
 
 Kubo uses an orthographic projection. Rotate four vertical cube edges by yaw and pitch, then reuse their endpoints for the glass crown, walls and seams. Map the visor silhouette through the four corners of each wall in local UV coordinates. The wall midpoint gives the facing component of its normal. Cull visors at or below 0.15, easing to full opacity at 0.4. Identical local marks make a 90° turn seamless. The Control Panel preview calls the same renderer.
 

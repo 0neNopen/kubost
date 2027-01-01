@@ -1,4 +1,4 @@
-# Kubost 1.2.0 product requirements · Phase 3A
+# Kubost 1.3.0 product requirements · Phase 3B
 
 ## Purpose
 
@@ -9,7 +9,7 @@ Keep time, power, playback and a temporary file shelf within reach on a Windows 
 | Situation | Expected result |
 | --- | --- |
 | Launch | Grow from the bezel and sweep the lip. Kubo unfolds from a line, hops, blinks twice, looks both ways and yields to the clock by about 1.35 seconds. Stay with Kubo if already idle. |
-| User input, collapsed | Center the 24-hour clock above the curved Horizon Power Edge. Omit percentage text from compact and expanded views. Hide power details if Windows reports no battery. |
+| User input, collapsed | Center the 24-hour clock above the curved Horizon Power Edge. Omit the computer’s battery percentage from compact and expanded views. Hide power details if Windows reports no battery. |
 | Still for the configured delay | Show Kubo while collapsed. Music adds headphones unless an active lyric takes the center. The sliver suppresses both. |
 | Still for 180 seconds without music | Kubo settles lower with a dim crown, two closed visors and an occasional breath with drifting sleep letters. Check input age every 250 ms during rest. |
 | New input | Cross-fade to utility. Direct hover and file drag wake the interaction immediately. |
@@ -57,7 +57,7 @@ The Horizon Power Edge is a Beveled Diving Ribbon. Its outer boundary follows th
 
 ## Expanded panel
 
-Shelf and Music are always available. Weather and Prayer are independently optional. Use the left and right arrows or wheel to cycle in the displayed order, skipping disabled tabs and wrapping at either end. The wheel over a scrollable Shelf row retains file scrolling. The elongated dot marks the current page. The header places the clock, power ticks and settings beside the tab switcher. Shelf holds at most 64 distinct references, with wheel scrolling and four visible cards.
+Shelf, Music and Live are always available. Weather and Prayer are independently optional. Use the left and right arrows or wheel to cycle in the displayed order, skipping disabled tabs and wrapping at either end. The wheel over a scrollable Shelf row retains file scrolling. The elongated dot marks the current page. The header places the clock, power ticks and settings beside the tab switcher. Shelf holds at most 64 distinct references, with wheel scrolling and four visible cards.
 
 - Click a checkbox or Ctrl+click a card to toggle it. Show the selection count immediately. **Select all** includes offscreen items and changes to **Deselect** when all are checked.
 - A plain click opens an unselected path. A selected card stays selected on a plain click. Right-click reveals the file. Escape clears selection before dismissing the panel.
@@ -66,15 +66,24 @@ Shelf and Music are always available. Weather and Prayer are independently optio
 
 Music uses the current Windows system media session. It can display a paused session in the expanded view. Missing art gets a vector note. Missing timelines omit the progress strip. Show “Nothing playing” when the session disappears. A source application identifier must never substitute for track metadata.
 
+## Live · Phase 3B
+
+After Prayer, provide a two-column Live view. The timer starts at 25 minutes. Selecting 15, 25 or 45 resets the duration. Adjust by five minutes between 5 and 95 while preserving elapsed time. Start resumes a paused countdown. Reset returns to the selected duration. Sleep music is initially off and lasts for the session. On expiry show “Timer done” for six seconds. If Sleep music is on and the player reports playback, request one pause and show “Music paused · Timer done”. Keep running through fullscreen hiding without visible ticks.
+
+Show up to three activity rows at once, newest agent first, then USB and Bluetooth. A page chip reaches additional rows. Use “All quiet” for an empty list. An attached removable volume shows its label, drive letter and Eject for 4.5 seconds. Hover pauses dismissal. Leave resumes the unused time. Eject is also available from Live. A failed lock or veto reports “Drive busy”. Show Caps Lock changes for 1.8 seconds and newly connected devices with a valid battery reading for 3.5 seconds. Never invent a battery level.
+
+Support explicit local notifications, and working, waiting, done and error from Codex, Antigravity, Claude Code and other named hooks. Working may carry a step count. Waiting displays “Needs input”. Expire working after 30 minutes without updates. Keep at most 16 recent agents. Dismiss one with × or dismiss all with Clear. Turning monitoring off clears agent cards and stops file observation. Generic notifications remain available.
+
 ## Preferences and constraints
 
-The tray and gear open the **Kubost Control Panel**. Its six pages apply changes immediately.
+The tray and gear open the **Kubost Control Panel**. Its seven pages apply changes immediately.
 
 - **General** controls sign-in, scale, fullscreen hiding, automatic shrinking and hover delay. Reset restores defaults including sign-in off.
 - **Appearance** offers Attached or Floating and Obsidian or Liquid Glass. It previews the real compact shell, motifs and charge contour. Show the exact battery percentage and connection state here. Replay wake, headphones and sleep. Set idle delay and power motion here.
 - **Music** controls album color, synced lyrics and online cover fallback. It reads the existing track and artist without polling.
 - **Shelf** shows the pinned count and opens the data folder. Clear shelf requires confirmation for any nonempty list. With `persist_shelf = false`, remove the saved list, retain in-memory references until exit and skip subsequent writes. Re-enabling saves the current list.
 - **Sky & Prayer** defaults to Automatic location, enabled weather and effects, enabled prayer, Kemenag RI and a ten-minute warning. Support manual offline cities and explicit query submission. Weather and Prayer switches govern their tabs.
+- **Live** has independent default-on switches for USB alerts and ejection, Caps Lock, Bluetooth battery alerts and the coding agent monitor. Show read-only CLI examples.
 - **About** shows the version, technology, optional online services and MIT license, and opens the local configuration file.
 
 Both Control Panel confirmations expire after 3.5 seconds. Defaults enable persistence, power animations, `shrink_on_maximized` and `online_album_art`. `show_synced_lyrics` defaults to false. Config and shelf writes replace local files atomically. The tray also offers visibility, Shelf, sign-in, fullscreen hiding, reload and Exit.

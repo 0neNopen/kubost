@@ -26,6 +26,7 @@ pub enum Tab {
     Music,
     Weather,
     Prayer,
+    Live,
 }
 impl Tab {
     pub fn label(self) -> &'static str {
@@ -34,6 +35,7 @@ impl Tab {
             Self::Music => "Music",
             Self::Weather => "Weather",
             Self::Prayer => "Prayer",
+            Self::Live => "Live",
         }
     }
 }
@@ -67,6 +69,7 @@ pub fn tabs(weather: bool, prayer: bool) -> impl Iterator<Item = Tab> {
         Some(Tab::Music),
         weather.then_some(Tab::Weather),
         prayer.then_some(Tab::Prayer),
+        Some(Tab::Live),
     ]
     .into_iter()
     .flatten()
@@ -85,6 +88,7 @@ pub enum Mode {
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct Frame {
+    pub live: super::live::View,
     pub floating: f32,
     pub top: f32,
     pub glass: bool,
@@ -155,6 +159,7 @@ impl Spring {
     }
 }
 pub struct State {
+    pub live: super::live::Live,
     pub config: Config,
     pub mode: Mode,
     pub tab: Tab,
@@ -208,6 +213,7 @@ impl State {
     pub fn new(config: Config, seed: u64) -> Self {
         let zero = Spring::new(0.);
         Self {
+            live: Default::default(),
             mode: Mode::Boot,
             tab: Tab::Shelf,
             dragging: false,
@@ -311,7 +317,11 @@ impl State {
         self.next = 0;
     }
     pub fn over(&mut self, now: u64) {
-        if !self.hover && !self.expanded {
+        let usb = !self.expanded && self.live.usb().is_some() && self.mode != Mode::Sliver;
+        self.live.hover(now, usb);
+        if usb {
+            self.dwell = NEVER;
+        } else if !self.hover && !self.expanded {
             self.dwell = now + u64::from(self.config.hover_delay_ms)
         }
         self.next = 0;
@@ -319,6 +329,7 @@ impl State {
         self.leave = NEVER;
     }
     pub fn leave(&mut self, now: u64) {
+        self.live.hover(now, false);
         self.hover = false;
         self.dwell = NEVER;
         if self.expanded && !self.dragging && self.share.is_none() {
@@ -367,12 +378,30 @@ impl State {
             || (self.window_state == PrimaryWindowState::Fullscreen
                 && self.config.hide_in_fullscreen)
     }
+    pub fn compact_target(&self, now: u64) -> Tab {
+        if self.live.opens_live(now) {
+            Tab::Live
+        } else if self.playing {
+            Tab::Music
+        } else {
+            self.tab
+        }
+    }
     pub fn step(&mut self, now: u64, idle_ms: u64) -> Frame {
+        if self.hidden()
+            || self.expanded
+            || self.window_state == PrimaryWindowState::Maximized && self.config.shrink_on_maximized
+        {
+            self.live.hover(now, false)
+        } else if self.hover && self.live.usb().is_some() {
+            self.dwell = NEVER;
+            self.live.hover(now, true)
+        }
         let delay = self.config.idle_delay_secs as u64 * 1000;
         if self.hidden() {
             self.close()
         } else if now >= self.dwell {
-            self.open(if self.playing { Tab::Music } else { self.tab })
+            self.open(self.compact_target(now))
         } else if now >= self.leave {
             self.close()
         }
@@ -384,7 +413,7 @@ impl State {
             && !self.expanded
             && !self.dragging;
         let media_slot = self.playing || now < self.hold;
-        let still = !self.hover && idle_ms >= delay;
+        let still = !self.hover && idle_ms >= delay && !self.live.timer.clock(now).running;
         let mode = if self.hidden() {
             Mode::Hidden
         } else if self.expanded {
@@ -404,6 +433,19 @@ impl State {
         };
         self.mode = mode;
         let mut due = self.dwell.min(self.leave);
+        let compact = matches!(
+            mode,
+            Mode::Active | Mode::Idle | Mode::DeepIdle | Mode::Media
+        );
+        let ribbon = compact || matches!(mode, Mode::Sliver | Mode::Expanded(_));
+        let live = self.live.sample(
+            now,
+            compact,
+            mode == Mode::Expanded(Tab::Live),
+            ribbon,
+            &mut due,
+        );
+        let occupied = live.pill.is_some() || live.compact_clock;
         let slide = 1.
             - self
                 .show
@@ -415,7 +457,7 @@ impl State {
         // Turning off auto-slim keeps the clock over maximized title bars.
         // Only the expanded player may show lyrics there.
         let compact_music =
-            mode == Mode::Media && self.window_state != PrimaryWindowState::Maximized;
+            !occupied && mode == Mode::Media && self.window_state != PrimaryWindowState::Maximized;
         let (cue, change) = self.lyrics.sample(
             now,
             self.playing,
@@ -433,7 +475,7 @@ impl State {
             &mut due,
         );
         let listening = compact_music && self.playing && !lyrics && still;
-        let resting = matches!(mode, Mode::Idle | Mode::DeepIdle);
+        let resting = !occupied && matches!(mode, Mode::Idle | Mode::DeepIdle);
         let sleep = self
             .sleep
             .drive(flag(mode == Mode::DeepIdle), now, 430, &mut due);
@@ -463,7 +505,7 @@ impl State {
         } else {
             self.scheduler.reset();
         }
-        let moving_bars = mode == Mode::Media && self.playing && !lyrics;
+        let moving_bars = !occupied && mode == Mode::Media && self.playing && !lyrics;
         if now < BOOT {
             due = due.min(now + 16);
         }
@@ -471,7 +513,9 @@ impl State {
             Mode::Boot => pose = motif::boot(now),
             Mode::Media if moving_bars => due = due.min(now + 16),
             Mode::Media if !self.playing => due = due.min(self.hold),
-            Mode::Active if !self.hover => due = due.min(now + delay.saturating_sub(idle_ms)),
+            Mode::Active if !self.hover && !live.compact_clock => {
+                due = due.min(now + delay.saturating_sub(idle_ms))
+            }
             _ => {}
         }
         if listening {
@@ -481,6 +525,8 @@ impl State {
         let (power, deadline) = self.power.sample(
             now,
             self.config.power_animations
+                && live.clock.is_none()
+                && live.pulse.is_none()
                 && (matches!(mode, Mode::Active | Mode::Media | Mode::Sliver) || resting),
         );
         due = due.min(deadline);
@@ -509,7 +555,7 @@ impl State {
         }
         // A short accent pulse replaces continuous EQ motion on the sliver.
         let mut pulse = 0.;
-        if mode == Mode::Sliver && self.playing {
+        if mode == Mode::Sliver && self.playing && live.clock.is_none() {
             let phase = now % 7200;
             if phase < 420 {
                 pulse = (phase as f32 * std::f32::consts::PI / 420.).sin();
@@ -544,7 +590,8 @@ impl State {
             });
         let mut atmosphere = 0.;
         let sky_panel = mode == Mode::Expanded(Tab::Weather);
-        if self.sky.weather.is_some()
+        if !occupied
+            && self.sky.weather.is_some()
             && self.config.weather_enabled
             && self.config.weather_effects
             && (sky_panel
@@ -603,7 +650,13 @@ impl State {
             since: 0,
         }
         .at(now, 480);
-        let base = 156. + 52. * media + 148. * strip;
+        let base = if let Some(p) = &live.pill {
+            p.width()
+        } else if live.compact_clock {
+            194. + 42. * media
+        } else {
+            156. + 52. * media + 148. * strip
+        };
         let w = base + (104. + 14. * media - base) * slim;
         let w = 58. + (w + (460. - w) * panel - 58.) * growth;
         let compact_h = 32. - (21. + floating) * slim;
@@ -615,7 +668,7 @@ impl State {
         };
         let levels = if slim > 0. && !moving_bars {
             [2. + pulse, 3. + pulse, 2. + pulse]
-        } else if lyrics {
+        } else if lyrics || occupied {
             [7., 11., 8.]
         } else if media > 0. && bars > 0. {
             std::array::from_fn(|i| {
@@ -626,6 +679,7 @@ impl State {
             [4.; 3]
         };
         Frame {
+            live,
             floating,
             top,
             glass: self.config.material == crate::config::SurfaceMaterial::LiquidGlass,
@@ -711,8 +765,39 @@ mod sky_tests {
         assert_eq!(s.next, NEVER);
     }
     #[test]
+    fn timer_uses_second_boundaries_even_with_music_and_suspends_ticks_hidden() {
+        use crate::core::timer::Control;
+        let mut s = State::new(Config::default(), 1);
+        s.playback(1800, true);
+        s.live.timer.apply(Control::Toggle, 2103);
+        s.step(2103, 0);
+        let frame = s.step(2750, 0);
+        assert!(frame.live.compact_clock);
+        assert_eq!(s.next, 3103);
+        assert_eq!(s.step(3102, 0), frame);
+        assert_eq!(s.step(3103, 0).live.clock.unwrap().seconds, 1499);
+        s.window_state = PrimaryWindowState::Maximized;
+        s.step(3200, 0);
+        let sliver = s.step(3700, 0);
+        assert!(!sliver.live.compact_clock && sliver.live.clock.is_some());
+        assert_eq!(s.next, 4103);
+        s.window_state = PrimaryWindowState::Fullscreen;
+        s.step(4000, 0);
+        s.step(4600, 0);
+        assert_eq!(s.next, NEVER);
+        assert_eq!(s.live.deadline(4600, false), 1502103);
+        s.window_state = PrimaryWindowState::Normal;
+        s.open(Tab::Live);
+        s.live.timer.apply(Control::Toggle, 5000);
+        s.step(5000, 0);
+        s.step(5800, 0);
+        assert_eq!(s.next, NEVER);
+    }
+    #[test]
     fn optional_navigation_and_arrival_deadlines() {
         let mut s = State::new(Config::default(), 1);
+        s.cycle(-1);
+        assert_eq!(s.tab, Tab::Live);
         s.cycle(-1);
         assert_eq!(s.tab, Tab::Prayer);
         s.config.weather_enabled = false;
