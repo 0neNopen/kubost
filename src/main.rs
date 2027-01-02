@@ -5,7 +5,7 @@ use kubost::{
         agents::Message,
         events::{AppEvent, TrayCommand},
         live::Hardware,
-        state::{Mode, Tab},
+        state::{Mode, Share, ShareMode, Tab},
     },
     platform::{
         agents,
@@ -73,7 +73,63 @@ fn shelf_escape(shelf: &mut Shelf) -> bool {
     shelf.deselect_all();
     dismiss
 }
+#[derive(Default)]
+struct Wheel {
+    horizontal: i32,
+    vertical: i32,
+}
+impl Wheel {
+    fn steps(&mut self, horizontal: bool, delta: i16) -> isize {
+        let total = if horizontal {
+            &mut self.horizontal
+        } else {
+            &mut self.vertical
+        };
+        *total += if horizontal {
+            i32::from(delta)
+        } else {
+            -i32::from(delta)
+        };
+        let steps = *total / 120;
+        *total %= 120;
+        steps as isize
+    }
+}
+#[cfg(not(test))]
+fn copy_text(hwnd: HWND, text: &str) -> bool {
+    use windows::Win32::System::{DataExchange::*, Memory::*, Ole::CF_UNICODETEXT};
+    let data: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    unsafe {
+        let Ok(mem) = GlobalAlloc(GMEM_MOVEABLE, data.len() * 2) else {
+            return false;
+        };
+        let buffer = GlobalLock(mem);
+        if buffer.is_null() {
+            let _ = GlobalFree(Some(mem));
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(data.as_ptr(), buffer.cast(), data.len());
+        let _ = GlobalUnlock(mem);
+        let mut copied = false;
+        if OpenClipboard(Some(hwnd)).is_ok() {
+            copied = EmptyClipboard().is_ok()
+                && SetClipboardData(CF_UNICODETEXT.0.into(), Some(HANDLE(mem.0))).is_ok();
+            let _ = CloseClipboard();
+        }
+        if !copied {
+            let _ = GlobalFree(Some(mem));
+        }
+        copied
+    }
+}
+#[cfg(test)]
+fn copy_text(_: HWND, _: &str) -> bool {
+    false
+}
+
 struct App {
+    wheel: Wheel,
+    shared_paths: Vec<PathBuf>,
     notifications: hardware::DeviceNotifications,
     keyboard: hardware::Keyboard,
     devices: hardware::Worker,
@@ -161,34 +217,49 @@ impl App {
     }
     fn stop_transfer(&mut self) {
         self.transfer = None;
+        self.shared_paths.clear();
         self.r.state.share = None;
         self.r.dirty = true;
     }
-    fn start_transfer(&mut self) {
-        use kubost::core::state::Share;
+    fn start_transfer(&mut self, mode: ShareMode) {
+        if self
+            .r
+            .state
+            .share
+            .as_ref()
+            .is_some_and(|s| s.mode == mode && s.error.is_none())
+        {
+            return;
+        }
+        // Join the previous worker before binding the other transport.
+        self.transfer = None;
+        self.wheel = Wheel::default();
         let shelf = &self.r.shelf;
-        let files = if shelf.selection_count() == 0 {
-            shelf.entries.iter().map(|e| e.path.clone()).collect()
+        let selected = if let Some(view) = &self.r.state.share {
+            view.selected
         } else {
-            shelf.selected_paths()
+            let selected = shelf.selection_count() > 0;
+            self.shared_paths = if selected {
+                shelf.selected_paths()
+            } else {
+                shelf.entries.iter().map(|e| e.path.clone()).collect()
+            };
+            selected
         };
         self.r.state.open(Tab::Shelf);
         self.r.shelf.armed_until = None;
-        self.r.state.share = Some(
-            match Transfer::begin(files, self.tx.clone(), self.r.window.hwnd) {
-                Ok(session) => {
-                    let share = Share::new(session.url.clone());
-                    self.transfer = Some(session);
-                    share
-                }
-                Err(_) => Share {
-                    matrix: None,
-                    url: "No local address. Join Wi-Fi and try again.".into(),
-                    seconds: 0,
-                    count: 0,
-                },
-            },
-        );
+        let mut view = Share::pending(mode, self.shared_paths.len(), selected);
+        match Transfer::begin(mode, self.shared_paths.clone(), self.r.window.hwnd) {
+            Ok(session) => self.transfer = Some(session),
+            Err(_) => {
+                view.error = Some(if mode == ShareMode::Wifi {
+                    "Join a Wi-Fi network"
+                } else {
+                    "Tunnel unavailable"
+                })
+            }
+        }
+        self.r.state.share = Some(view);
     }
     fn event(&mut self, event: AppEvent, now: u64) -> Result<()> {
         match event {
@@ -305,6 +376,40 @@ impl App {
                     if let Some(p) = self.prefs.as_mut().filter(|p| p.panel.page == Page::Sky) {
                         p.panel.invalidate()
                     }
+                }
+            }
+            AppEvent::ShareReady { end, url, files } => {
+                if self.transfer.as_ref().is_some_and(|t| t.end == end) {
+                    if let Some(view) = &mut self.r.state.share {
+                        match url {
+                            Ok(url) => {
+                                view.files = files;
+                                let ready = Share::new(url);
+                                view.matrix = ready.matrix;
+                                view.url = ready.url;
+                                if view.matrix.is_none() {
+                                    view.error = Some("QR link too long")
+                                }
+                            }
+                            Err(error) => view.error = Some(error),
+                        }
+                        if view.error.is_some() {
+                            self.transfer = None;
+                            view.matrix = None;
+                            view.url.clear();
+                        }
+                        self.r.dirty = true;
+                    }
+                }
+            }
+            AppEvent::TextReceived(text) => {
+                if let Some(view) = &mut self.r.state.share {
+                    let copied = copy_text(self.r.window.hwnd, &text);
+                    let title = self.r.state.live.beam(now, &text, copied);
+                    view.feedback = Some((title, now + 3500, copied));
+                    view.count += 1;
+                    self.r.state.next = 0;
+                    self.r.dirty = true;
                 }
             }
             AppEvent::Transfer { end, path } => {
@@ -517,7 +622,10 @@ impl App {
                 self.r.state.cycle(direction);
                 self.r.shelf.armed_until = None;
             }
-            Hit::Qr => self.start_transfer(),
+            Hit::Qr => self.start_transfer(ShareMode::Wifi),
+            Hit::ShareMode(mode) => self.start_transfer(mode),
+            Hit::ShelfPrev => self.r.shelf.scroll(-4),
+            Hit::ShelfNext => self.r.shelf.scroll(4),
             Hit::Stop => {
                 self.stop_transfer();
                 self.r.state.leave(now);
@@ -702,31 +810,35 @@ impl App {
                 self.r.hover = None;
                 self.r.dirty = true;
             }
-            WM_MOUSEWHEEL if matches!(self.r.state.mode, Mode::Expanded(_)) => {
+            WM_MOUSEWHEEL | WM_MOUSEHWHEEL if matches!(self.r.state.mode, Mode::Expanded(_)) => {
+                let horizontal = m.message == WM_MOUSEHWHEEL;
                 let delta = (m.wParam.0 >> 16) as i16;
-                let mut pos = POINT::default();
-                let over_cards = unsafe {
-                    GetCursorPos(&mut pos).is_ok()
-                        && windows::Win32::Graphics::Gdi::ScreenToClient(
-                            self.r.window.hwnd,
-                            &mut pos,
-                        )
+                let mut pos = m.pt;
+                let over = unsafe {
+                    windows::Win32::Graphics::Gdi::ScreenToClient(self.r.window.hwnd, &mut pos)
                         .as_bool()
-                } && layout::cards().iter().any(|r| {
-                    r.contains(
-                        pos.x as f32 / self.r.scale,
-                        pos.y as f32 / self.r.scale - self.r.top(),
-                    )
-                });
+                } && layout::CARD_ZONE.contains(
+                    pos.x as f32 / self.r.scale,
+                    pos.y as f32 / self.r.scale - self.r.top(),
+                );
                 if self.r.state.tab == Tab::Shelf
                     && self.r.state.share.is_none()
-                    && self.r.shelf.entries.len() > 4
-                    && over_cards
+                    && (horizontal || over)
                 {
-                    self.r.shelf.scroll(-delta.signum() as isize);
-                } else {
+                    let steps = self.wheel.steps(horizontal, delta);
+                    if steps == 0 {
+                        return Ok(());
+                    }
+                    let prior = self.r.shelf.first;
+                    self.r.shelf.scroll(steps);
+                    if self.r.shelf.first == prior {
+                        return Ok(());
+                    }
+                } else if !horizontal && delta != 0 {
                     self.r.state.cycle(-i32::from(delta.signum()));
                     self.r.shelf.armed_until = None;
+                } else {
+                    return Ok(());
                 }
                 self.r.hover = None;
                 self.cancel_press();
@@ -763,12 +875,33 @@ impl App {
         {
             self.stop_transfer();
         }
+        if !self.r.state.is_open() || self.r.state.tab != Tab::Shelf || self.r.state.share.is_some()
+        {
+            self.wheel = Wheel::default();
+        }
+        // Each session has its own bounded queue. Dropping it invalidates
+        // even queued clipboard actions when switching transport or leaving.
+        while let Some(event) = self
+            .transfer
+            .as_ref()
+            .filter(|t| Instant::now() < t.end)
+            .and_then(|t| t.events.try_recv().ok())
+        {
+            self.event(event, now)?;
+        }
         if let Some(t) = &self.transfer {
             let ms = t.end.saturating_duration_since(Instant::now()).as_millis() as u64;
             if ms == 0 {
                 self.stop_transfer();
                 self.r.state.leave(now);
             } else if let Some(view) = &mut self.r.state.share {
+                if let Some((_, until, _)) = view.feedback {
+                    if until <= now {
+                        view.feedback = None;
+                    } else {
+                        due = due.min(until);
+                    }
+                }
                 view.seconds = ms.div_ceil(1000);
                 due = due.min(now + (ms - 1) % 1000 + 1);
             }
@@ -900,6 +1033,8 @@ fn run() -> Result<()> {
         sky: SkyWorker::start(dir.clone(), tx.clone(), hwnd),
         sky_at: 0,
         transfer: None,
+        wheel: Wheel::default(),
+        shared_paths: Vec::new(),
         tx,
         native: Default::default(),
         watch: MonitorWatch::new(hwnd),
@@ -980,6 +1115,18 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn signed_fractional_scrolling_keeps_axes_separate() {
+        let mut w = Wheel::default();
+        assert_eq!(w.steps(true, 55), 0);
+        assert_eq!(w.steps(false, 60), 0);
+        assert_eq!(w.steps(true, 65), 1);
+        assert_eq!(w.steps(false, 60), -1);
+        assert_eq!(w.steps(true, -300), -2);
+        assert_eq!(w.steps(true, 30), 0);
+        assert_eq!(w.steps(true, -90), -1);
+        assert_eq!(Wheel::default().steps(false, -240), 2);
+    }
     #[test]
     fn escape_deselects_before_dismissing() {
         let mut shelf = Shelf::default();

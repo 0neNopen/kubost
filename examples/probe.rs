@@ -1,5 +1,7 @@
 //! Isolated verification. No tray, startup key, SMTC sessions, profile store,
 //! foreground observation, desktop capture, or interaction with other apps.
+#[path = "../tools/qr_check.rs"]
+mod qr_check;
 use kubost::{
     config::{Config, LocationMode, NotchShape, SurfaceMaterial},
     core::lyrics::Lyrics,
@@ -390,14 +392,14 @@ fn captures(dir: &Path) -> Outcome {
             return Err("missing Shell icon".into());
         };
         assert_eq!(&path, expected);
+        if kubost::platform::icons::raster(&path) {
+            assert_eq!((width, height), (96, 96));
+            r.upload(path.clone(), width, height, bgra.clone())?;
+        }
         assert!(width > 0 && height > 0);
         assert_eq!(bgra.len(), (width * height * 4) as usize);
     }
-    // A cold Shell cache may return a file-type icon instead of a thumbnail.
-    // Check the decoder above, then render fixed pixels and native paper glyphs.
-    for i in [0, 3] {
-        r.upload(files[i].clone(), 48, 48, landscape(48, i == 3))?;
-    }
+    // Keep native paper glyphs deterministic for non-image fixtures.
     r.hover = Some(Hit::Remove(1));
     snap(dir, "28-shelf", &mut r, 196000, 0)?;
     r.shelf.toggle_select(0);
@@ -438,6 +440,7 @@ fn captures(dir: &Path) -> Outcome {
     phase_three(dir, &mut r)?;
     phase_three_b(dir, &mut r)?;
     phase_four(dir, &mut r)?;
+    phase_five(dir, &mut r, temp.path())?;
     let win = Window::settings()?;
     let mut renderer = Renderer::new(win.hwnd, prefs::W, prefs::H, 2., false)?;
     let panel_status = Status {
@@ -590,6 +593,7 @@ fn phase_three(dir: &Path, r: &mut Ribbon) -> Outcome {
     r.state.share = Some(Share::new(
         "http://192.0.2.27:41826/t/0123456789abcdef0123456789abcdef".into(),
     ));
+    r.state.share.as_mut().unwrap().files = r.shelf.entries.len();
     snap(dir, "qr-transfer", r, 7000, 0)?;
     r.state.share.as_mut().unwrap().count = 1;
     r.state.share.as_mut().unwrap().seconds = 281;
@@ -735,6 +739,112 @@ fn ipc_fixtures() -> [Message; 3] {
     ]);
     [agent, notice, fixture(&["--clear-agent", "Codex"])]
 }
+fn phase_five(dir: &Path, r: &mut Ribbon, temp: &Path) -> Outcome {
+    use kubost::{core::state::ShareMode, ui::layout::QR_CARD};
+    let more = ["Harbor.bmp", "Notebook.md"].map(|n| temp.join(n));
+    bitmap(&more[0], &landscape(200, true), 200, 200, 200)?;
+    fs::write(&more[1], "Synthetic note")?;
+    r.shelf.add(more.to_vec());
+    assert_eq!(r.shelf.entries.len(), 6);
+    let (tx, rx) = mpsc::channel();
+    let icons = IconWorker::spawn(r.window.hwnd, tx);
+    icons.request_icons(
+        r.shelf
+            .entries
+            .iter()
+            .map(|e| e.path.clone())
+            .filter(|p| kubost::platform::icons::raster(p))
+            .collect(),
+    );
+    for _ in 0..3 {
+        let AppEvent::IconLoaded {
+            path,
+            width: 96,
+            height: 96,
+            bgra,
+        } = rx.recv_timeout(Duration::from_secs(5))?
+        else {
+            return Err("Missing WIC thumbnail".into());
+        };
+        r.upload(path, 96, 96, bgra)?;
+    }
+    println!("Shelf: three 96x96 WIC thumbnails decoded from temporary rasters");
+    r.shelf.deselect_all();
+    r.hover = None;
+    r.status = status();
+    for (material, name) in [
+        (SurfaceMaterial::LiquidGlass, "glass"),
+        (SurfaceMaterial::Obsidian, "obsidian"),
+    ] {
+        r.shelf.scroll(-4);
+        r.state = State::new(
+            Config {
+                material,
+                ..Default::default()
+            },
+            1,
+        );
+        r.state.open(Tab::Shelf);
+        r.state.step(2000, 0);
+        snap(dir, &format!("shelf-six-{name}"), r, 3000, 0)?;
+        r.shelf.scroll(4);
+        assert_eq!(r.shelf.first, 2);
+        snap(dir, &format!("shelf-last-{name}"), r, 3100, 0)?;
+    }
+    for (name, url, mode, n) in [
+        ("wifi", qr_check::LAN, ShareMode::Wifi, 33usize),
+        ("internet", qr_check::HTTPS, ShareMode::Internet, 45),
+    ] {
+        let mut view = Share::new(url.into());
+        view.mode = mode;
+        view.files = if mode == ShareMode::Wifi { 6 } else { 2 };
+        view.selected = mode == ShareMode::Internet;
+        view.seconds = 288;
+        r.state.share = Some(view);
+        let frame = r.state.step(4000, 0);
+        let pixels = r.snapshot(&frame, 4000, true)?;
+        bitmap(
+            &dir.join(format!("shelf-qr-{name}.bmp")),
+            &pixels,
+            976,
+            976,
+            436,
+        )?;
+        // Read back physical foreground pixels, never the encoder's bit array.
+        let pitch = 270 / (n + 8);
+        let (cx, cy) = QR_CARD.center();
+        let left = (cx * 2. - (pitch * n) as f32 / 2.).round() as usize;
+        let top = (cy * 2. - (pitch * n) as f32 / 2.).round() as usize;
+        let decoded = qr_check::decode(n, |x, y| {
+            let i = ((top + y * pitch + pitch / 2) * 976 + left + x * pitch + pitch / 2) * 4;
+            assert_eq!(pixels[i + 3], 255);
+            pixels[i + 1] < 128
+        });
+        assert_eq!(decoded, url.as_bytes());
+        println!(
+            "Independent QR decode {name} v{}-M · {} bytes · all RS syndromes zero · {}",
+            (n - 17) / 4,
+            decoded.len(),
+            String::from_utf8(decoded)?
+        );
+    }
+    r.state.share = Some(Share::pending(ShareMode::Internet, 2, true));
+    snap(dir, "shelf-connecting", r, 4100, 0)?;
+    r.state.share.as_mut().unwrap().error = Some("cloudflared not found");
+    snap(dir, "shelf-missing", r, 4200, 0)?;
+    r.state = State::new(Config::default(), 1);
+    r.state.step(2000, 0);
+    for (name, text) in [
+        ("link", "https://fixture.invalid/"),
+        ("note", "Sample note"),
+    ] {
+        r.state.live.beam(5000, text, true);
+        r.state.step(5000, 0);
+        snap(dir, &format!("shelf-beam-{name}"), r, 5700, 0)?;
+    }
+    Ok(())
+}
+
 fn phase_four(dir: &Path, r: &mut Ribbon) -> Outcome {
     for (material, surface) in [
         (SurfaceMaterial::Obsidian, "obsidian"),

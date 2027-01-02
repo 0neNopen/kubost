@@ -41,20 +41,43 @@ impl Tab {
         }
     }
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShareMode {
+    #[default]
+    Wifi,
+    Internet,
+}
 #[derive(Clone, Debug, PartialEq)]
 pub struct Share {
+    pub mode: ShareMode,
+    pub files: usize,
+    pub selected: bool,
+    pub error: Option<&'static str>,
+    pub feedback: Option<(&'static str, u64, bool)>,
     pub matrix: Option<std::sync::Arc<super::qr::Qr>>,
     pub url: String,
     pub seconds: u64,
     pub count: usize,
 }
 impl Share {
+    pub fn pending(mode: ShareMode, files: usize, selected: bool) -> Self {
+        Self {
+            mode,
+            files,
+            selected,
+            error: None,
+            feedback: None,
+            url: String::new(),
+            matrix: None,
+            seconds: 300,
+            count: 0,
+        }
+    }
     pub fn new(url: String) -> Self {
         Self {
             matrix: super::qr::Qr::encode(url.as_bytes()).map(std::sync::Arc::new),
             url,
-            seconds: 300,
-            count: 0,
+            ..Self::pending(ShareMode::Wifi, 0, false)
         }
     }
 }

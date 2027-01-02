@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>Kubost Shelf</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;font:15px/1.48 system-ui,sans-serif;background:#090b11;color:#f3f6fc;--line:#ffffff19;--muted:#a6b1c6;--blue:#92ccff}
+body{margin:0;background:radial-gradient(ellipse at 80% 0,#16345988,transparent 29rem);min-height:100vh}
+main{max-width:39rem;margin:auto;padding:24px 16px calc(40px + env(safe-area-inset-bottom))}
+h1,h2,p,ul{margin:0}h1{font-size:25px;letter-spacing:-.9px}h2{font-size:18px;letter-spacing:-.4px}
+header,.row,nav,footer,.info,.title,.picked{display:flex;align-items:center;gap:10px}
+header{margin:0 2px 22px}header svg{color:var(--blue);width:38px;height:38px}
+small,p,output{color:var(--muted);font-size:13px}output{display:block;overflow-wrap:anywhere}
+output:empty{display:none}output.ok{color:#7fe7c0}output.error{color:#ffac9f}
+form,.item{background:linear-gradient(120deg,#ffffff0e,#ffffff06),#101521d6;border:1px solid var(--line);border-radius:20px;overflow:hidden}
+form{padding:16px;margin-bottom:12px;display:grid;gap:12px}
+button,a,input,textarea,label{font:inherit;color:inherit;min-width:0}
+button,a,label{border:0;background:#ffffff0e;border-radius:13px;padding:11px 14px;min-height:44px;cursor:pointer;
+display:flex;justify-content:center;align-items:center;gap:7px;text-decoration:none;font-weight:600;font-size:14px}
+:focus-visible{outline:2px solid #92ccff;outline-offset:2px}
+button:active,a:active,label:active{filter:brightness(.84)}
+button:disabled{cursor:default;opacity:.4}
+.primary{background:#d6eaff;color:#092344}.download{background:#f1f6ff;color:#111827}
+.row>*{flex:1}.row.space{justify-content:space-between}.row.space>*{flex:initial}
+input,textarea{display:block;background:#080c1480;border:1px solid var(--line);border-radius:12px;padding:11px;width:100%;font-size:16px}
+textarea{resize:vertical;min-height:74px}progress{width:100%;height:8px;accent-color:var(--blue)}
+#chosen{padding:0;list-style:none;max-height:180px;overflow:auto}
+.picked{margin:6px 0}.picked span{flex:1;overflow-wrap:anywhere;font-size:13px}.picked img{height:36px;width:36px;object-fit:cover;border-radius:8px}
+section{margin-top:26px}#search{margin-top:12px}#filters{overflow-x:auto;padding:12px 0;gap:6px;scrollbar-width:thin}
+#filters button{white-space:nowrap;border-radius:30px;min-height:38px;padding:8px 13px;font-size:13px}
+#filters [aria-pressed=true]{background:#25578475;color:#b2dcff;box-shadow:inset 0 0 0 1px #76bdff55}
+#list{display:grid;gap:12px}.info{padding:14px;gap:14px}.info>div{min-width:0}
+.title{font-weight:600;overflow-wrap:anywhere;word-break:break-word}
+.tile{width:68px;height:68px;background:#739bf817;color:var(--blue);border-radius:13px;flex:none;display:grid;place-items:center;padding:0;overflow:hidden;font-size:12px;font-weight:700}
+.tile img{width:100%;height:100%;object-fit:cover}
+footer{padding:10px 12px;border-top:1px solid var(--line);background:#0002}footer>*{flex:1}
+#pager{justify-content:space-between;margin-top:12px;font-variant-numeric:tabular-nums}
+#showing{text-align:center;margin-top:10px}
+dialog{margin:0;width:100%;height:100%;max-width:none;max-height:none;padding:0;border:0;background:#06080df7;color:white}
+dialog[open]{display:flex;flex-direction:column;animation:enter .18s ease-out}dialog::backdrop{background:#050608}
+dialog .row{padding:calc(12px + env(safe-area-inset-top)) 14px 12px;background:#111722}
+#caption{overflow-wrap:anywhere;max-height:6em;overflow:auto}
+#viewer{display:flex;flex:1;min-height:0;overflow:auto;padding:8px}
+#viewer>*{max-width:100%;margin:auto}#viewer img{max-height:100%;object-fit:contain;cursor:zoom-in}
+#viewer img.zoom{flex:none;width:200%;max-width:none;max-height:none;cursor:zoom-out}
+video{max-height:100%}audio,iframe{width:100%}iframe{height:100%;border:0}
+#viewer pre{align-self:flex-start;margin:0;padding:12px;white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.55 monospace}
+[hidden],#chosen:empty{display:none!important}
+@keyframes enter{from{opacity:0;transform:scale(.98)}}
+@media(prefers-reduced-motion:reduce){dialog[open]{animation:none}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<svg viewBox="0 0 40 40" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round">
+<path d="M20 2 36 11v18L20 38 4 29V11zM4 11l16 9 16-9M20 20v18"/><path d="M11 20v5m18-5v5" stroke-linecap="round" stroke-width="3"/>
+</svg>
+<div><h1>Kubost Shelf</h1><p>Private transfer · Five-minute session</p></div>
+</header>
+<form id="send" action="/t/__TOKEN__/upload" method="post" enctype="multipart/form-data">
+<div><h2>Send to laptop</h2><p>All formats supported · up to 100 MiB per upload</p></div>
+<input id="pick" name="file" type="file" multiple hidden>
+<ul id="chosen"></ul><small id="total">Choose up to 64 files</small>
+<div class="row"><button type="button" id="choose">＋ Choose files</button><button class="primary" disabled>Send files</button></div>
+<progress id="progress" max="100" value="0" hidden></progress>
+<output aria-live="polite"></output>
+</form>
+<form id="beam" action="/t/__TOKEN__/text" method="post">
+<h2>Send link or note to laptop</h2>
+<textarea id="note" placeholder="Paste a link or write a note" aria-label="Link or note" required maxlength="16384"></textarea>
+<div class="row space"><small>Copies to the laptop clipboard</small><button class="primary">Send note</button></div>
+<output aria-live="polite"></output>
+</form>
+<section>
+<h2>Download to phone</h2>
+<input type="search" placeholder="Search filenames" aria-label="Search filenames" id="search" hidden>
+<nav id="filters" aria-label="Categories"></nav>
+<div id="list"></div>
+<nav id="pager" aria-label="File pages" hidden><button id="prev">‹ Prev</button><span id="page"></span><button id="next">Next ›</button></nav>
+<p id="showing" aria-live="polite"></p>
+</section>
+</main>
+<dialog id="modal" aria-labelledby="caption">
+<div class="row space"><strong id="caption"></strong><button id="close">Close ×</button></div>
+<div id="viewer"></div>
+</dialog>
+<script>
+'use strict';
+const files = __FILES__;
+const PAGE_SIZE = __PAGE_SIZE__;
+const base = '/t/__TOKEN__/';
+const byId = id => document.getElementById(id);
+function make(tag, text, cls) {
+    const el = document.createElement(tag);
+    if (text !== undefined) el.textContent = text;
+    if (cls) el.className = cls;
+    return el;
+}
+function size(bytes) {
+    if (bytes < 1024) return bytes + ' B';
+    if (bytes < 1048576) return Math.round(bytes / 1024) + ' KB';
+    return (bytes / 1048576).toFixed(1) + ' MB';
+}
+const categories = {all:'All',photo:'Photos',video:'Videos',audio:'Audio',document:'Documents',other:'Other'};
+function selectPage(items, term, category, page) {
+    const query=term.trim().toLowerCase();
+    const matches=items.filter(f=>f.name.toLowerCase().includes(query));
+    const counts={all:matches.length};
+    for (const f of matches) counts[f.category]=(counts[f.category] || 0)+1;
+    if (!counts[category]) category='all';
+    const list=matches.filter(f=>category==='all'||f.category===category);
+    const pages=Math.ceil(list.length/PAGE_SIZE);
+    page=Math.max(1,Math.min(page,pages));
+    const start=(page-1)*PAGE_SIZE;
+    return {counts,category,page,pages,start,total:list.length,items:list.slice(start,start+PAGE_SIZE)};
+}
+const modal=byId('modal'), viewer=byId('viewer');
+let reading;
+function clearPreview(){
+    if (reading) reading.abort();
+    viewer.querySelectorAll('video,audio').forEach(el=>{el.pause();el.removeAttribute('src');el.load()});
+    viewer.replaceChildren();
+}
+byId('close').onclick=()=>modal.close();
+modal.onclose=clearPreview;
+async function preview(file) {
+    const kind=file.previewKind;
+    if(kind==='none') return;
+    clearPreview();
+    byId('caption').textContent=file.name;
+    modal.showModal();
+    const url=base+'p/'+file.index;
+    if (kind==='text') {
+        const pre=make('pre','Loading…');
+        viewer.append(pre);
+        reading=new AbortController();
+        try {
+            const r=await fetch(url,{signal:reading.signal});
+            if (!r.ok) throw Error();
+            pre.textContent=await r.text();
+            if (+r.headers.get('Content-Length')===262144) pre.append('\n\nPreview limited to 256 KiB');
+        } catch {pre.textContent='Preview unavailable. Try Download.'}
+        return;
+    }
+    const el=make(({image:'img',pdf:'iframe',video:'video',audio:'audio'})[kind]);
+    if (kind==='image') {
+        el.alt=file.name;
+        el.onclick=()=>el.classList.toggle('zoom');
+    } else if (kind==='pdf') {
+        el.title=file.name;
+        el.setAttribute('sandbox','');
+    } else {
+        el.controls=true;
+        el.playsInline=true;
+        el.preload='metadata';
+    }
+    el.onerror=()=>el.replaceWith(make('p','Preview unavailable. Try Download.'));
+    el.src=url;
+    viewer.append(el);
+}
+function card(f) {
+    const box=make('article',undefined,'item'), info=make('div',undefined,'info');
+    const available=f.previewKind!=='none';
+    const tile=make(available?'button':'span',undefined,'tile');
+    if (available) {
+        tile.onclick=()=>preview(f);
+        tile.setAttribute('aria-label','Preview '+f.name);
+    }
+    if(f.previewKind==='image'){
+        const img=make('img');
+        img.loading='lazy'; img.alt=''; img.src=base+'p/'+f.index;
+        img.onerror=()=>tile.replaceChildren('Image');
+        tile.append(img);
+    }else{
+        tile.textContent=(f.name.includes('.')?f.name.split('.').pop():'File').slice(0,7).toUpperCase();
+    }
+    const description=make('div');
+    description.append(make('div',f.name,'title'),make('small',size(f.size)));
+    info.append(tile,description);
+    const footer=make('footer');
+    if (available) {
+        const show=make('button','Preview');
+        show.onclick=()=>preview(f);
+        footer.append(show);
+    }
+    const save=make('a','↓  Download','download');
+    save.download=f.name; save.href=base+'d/'+f.index;
+    footer.append(save);
+    box.append(info,footer);
+    return box;
+}
+let current=1, filter='all';
+const search=byId('search'), chips=byId('filters');
+search.hidden=files.length<=PAGE_SIZE;
+function render(page) {
+    const result=selectPage(files,search.value,filter,page);
+    current=result.page; filter=result.category;
+    chips.replaceChildren();
+    for(const [key,name] of Object.entries(categories)){
+        if(!result.counts[key]) continue;
+        const chip=make('button',name+' '+result.counts[key]);
+        chip.setAttribute('aria-pressed',String(filter===key));
+        chip.onclick=()=>{filter=key;render(1)};
+        chips.append(chip);
+    }
+    byId('list').replaceChildren(...result.items.map(card));
+    byId('pager').hidden=result.pages<=1;
+    byId('prev').disabled=current===1;
+    byId('next').disabled=current>=result.pages;
+    byId('page').textContent='Page '+current+' / '+result.pages;
+    byId('showing').textContent=result.total?'Showing '+(result.start+1)+'–'+(result.start+result.items.length)+' of '+result.total+' files':
+        (files.length?'No matching files':'Nothing shared for download.');
+}
+search.oninput=()=>render(1);
+function turn(step){render(current+step);chips.scrollIntoView({block:'start'})}
+byId('prev').onclick=()=>turn(-1);
+byId('next').onclick=()=>turn(1);
+render(1);
+
+const pick=byId('pick'), chosen=byId('chosen'), form=byId('send'), note=byId('note'), beam=byId('beam');
+const choose=byId('choose'), meter=byId('progress'), urls=[];
+choose.onclick=()=>pick.click();
+function report(form,text,style=''){
+    const output=form.querySelector('output');
+    output.textContent=text;
+    output.className=style;
+}
+function selection(){
+    while(urls.length) URL.revokeObjectURL(urls.pop());
+    chosen.replaceChildren();
+    const files=Array.from(pick.files);
+    const invalid=files.length>64||files.some(f=>f.size>100*1048576);
+    form.querySelector('.primary').disabled=!files.length||invalid;
+    byId('total').textContent=files.length?files.length+' files · '+size(files.reduce((n,f)=>n+f.size,0)):'Choose up to 64 files';
+    for(const f of files.slice(0,64)){
+        const row=make('li',undefined,'picked');
+        if(/^image\/(png|jpeg|webp|gif|bmp|avif)$/.test(f.type)){
+            const img=make('img');img.alt='';img.src=URL.createObjectURL(f);
+            urls.push(img.src);row.append(img);
+        }
+        row.append(make('span',f.name),make('small',size(f.size)));
+        chosen.append(row);
+    }
+    report(form,invalid?'Choose at most 64 files, each up to 100 MiB.':'','error');
+}
+pick.onchange=selection;
+form.onsubmit=event=>{
+    event.preventDefault();
+    const send=form.querySelector('.primary');
+    if(send.disabled)return;
+    choose.disabled=send.disabled=true;
+    meter.hidden=false;meter.value=0;
+    report(form,'0% · 0 MB');
+    const xhr=new XMLHttpRequest();
+    xhr.open('POST',form.action);
+    xhr.timeout=300000;
+    xhr.upload.onprogress=e=>{
+        if(e.lengthComputable) meter.value=Math.round(100*e.loaded/e.total);
+        report(form,meter.value+'% · '+(e.loaded/1048576).toFixed(1)+' MB transferred');
+    };
+    xhr.onloadend=()=>{
+        choose.disabled=false;
+        meter.hidden=true;
+        if(xhr.status===200){
+            pick.value='';selection();report(form,'Files received on laptop.','ok');
+        }else{
+            send.disabled=false;
+            report(form,xhr.status===413?'Upload too large.':'Transfer interrupted. Check the session and try again.','error');
+        }
+    };
+    xhr.send(new FormData(form));
+};
+beam.onsubmit=async event=>{
+    event.preventDefault();
+    const text=note.value;
+    if (!text.trim()||new TextEncoder().encode(text).length>16384) return report(beam,'Enter up to 16 KiB of text.','error');
+    const send=beam.querySelector('button');
+    send.disabled=true;
+    try {
+        const r=await fetch(beam.action,{method:'POST',headers:{'Content-Type':'text/plain; charset=utf-8'},body:text});
+        if(!r.ok)throw Error();
+        if(note.value===text)note.value='';
+        report(beam,'Sent. Check the laptop for confirmation.','ok');
+    }catch{report(beam,'Unable to send. Check the session.','error')}
+    finally{send.disabled=false}
+};
+</script>
+</body>
+</html>

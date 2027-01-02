@@ -335,7 +335,7 @@ pub(crate) fn compute_thumbnail_dimensions(
     }
 }
 
-fn post_wake(hwnd: HWND) {
+pub(super) fn post_wake(hwnd: HWND) {
     if !hwnd.0.is_null() {
         unsafe {
             let _ = PostMessageW(Some(hwnd), WM_APP_WAKE, WPARAM(0), LPARAM(0));
@@ -378,6 +378,9 @@ fn thumbnail_bytes(reference: &IRandomAccessStreamReference, stop: &AtomicBool) 
 }
 /// WIC stream borrows the compressed bytes only until the pixel copy completes.
 pub(super) fn decode_art(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    decode_bitmap(bytes, false)
+}
+pub(super) fn decode_bitmap(bytes: &[u8], square: bool) -> Option<(u32, u32, Vec<u8>)> {
     use windows::Win32::{
         Graphics::Imaging::*,
         System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER},
@@ -396,11 +399,34 @@ pub(super) fn decode_art(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
         if w.max(h) > 8192 || w * h > 32_000_000 {
             return None;
         }
-        let (w, h) = compute_thumbnail_dimensions(w, h, MAX_THUMBNAIL_DIM)?;
         let scale = factory.CreateBitmapScaler().ok()?;
-        scale
-            .Initialize(&image, w, h, WICBitmapInterpolationModeFant)
+        let (w, h) = if square {
+            let side = w.min(h);
+            if side == 0 {
+                return None;
+            }
+            let clip = factory.CreateBitmapClipper().ok()?;
+            clip.Initialize(
+                &image,
+                &WICRect {
+                    X: ((w - side) / 2) as i32,
+                    Y: ((h - side) / 2) as i32,
+                    Width: side as i32,
+                    Height: side as i32,
+                },
+            )
             .ok()?;
+            scale
+                .Initialize(&clip, 96, 96, WICBitmapInterpolationModeFant)
+                .ok()?;
+            (96, 96)
+        } else {
+            let dims = compute_thumbnail_dimensions(w, h, MAX_THUMBNAIL_DIM)?;
+            scale
+                .Initialize(&image, dims.0, dims.1, WICBitmapInterpolationModeFant)
+                .ok()?;
+            dims
+        };
         let convert = factory.CreateFormatConverter().ok()?;
         convert
             .Initialize(

@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/kubost-logo.svg" width="92" alt="Kubost"></p>
 
-# Kubost 1.4.0
+# Kubost 1.5.0
 
 Kubost lives at the top of your primary Windows 11 display. Choose an attached notch or floating island in Sculpted Obsidian or Clear Liquid Glass. Check the time and battery while working, hover to reach your files and music, or let it shrink out of the way of maximized tabs.
 
@@ -18,14 +18,14 @@ Hover for 120 ms by default or click to open the panel. Moving away closes it ex
 
 | Action | Result |
 | --- | --- |
-| Drop local files | Keep up to 64 path references. Persistence is on by default. Scroll through four cards at a time with the wheel. |
+| Drop local files | Keep up to 64 path references. Persistence is on by default. Swipe horizontally or roll the wheel across the cards or gaps. With five or more files, use ‹ › beside the count to page four at a time. |
 | Click an unselected card or right-click a card | Open the file or reveal it in Explorer. |
 | Click a checkbox or Ctrl+click | Toggle a card. **Select all** includes cards outside the visible row. **Deselect** or Escape clears the selection. |
 | Drag a selected card | Offer all selected files to another app in a single OLE drag. Dragging an unselected card offers just that file. |
 | Click ×, Remove or Clear all | Forget one reference, the selection or the entire shelf. Confirm within three seconds for multiple entries. Source files stay in place. |
 | Open Music | View the selected player and use previous, play/pause and next. Artwork, seeking information and available commands depend on the player. |
-| Click QR in Shelf | Share the selection or all pinned files for five minutes. The phone can also send files back. |
-| Use the arrows or wheel | Cycle through enabled tabs. Over a scrollable file row the wheel scrolls cards. |
+| Click QR in Shelf | Share the selection or all pinned files for five minutes. The phone can send files, links and notes back. |
+| Use the outer arrows or scroll the header | Cycle through enabled tabs. Over a scrollable file row the wheel scrolls cards. |
 | Open Weather or Prayer | Check current conditions or your next prayer and the five daily times. |
 | Open Live | Start a focus timer, set a music stop time, dismiss agent cards or safely eject a removable drive. |
 | Click the gear | Open the Kubost Control Panel. The tray offers the same shortcut. |
@@ -73,11 +73,21 @@ The monitor starts enabled. Kubost receives only statuses you explicitly send. I
 
 Use a matching filename and name of up to 32 ASCII letters, digits, spaces, underscores or hyphens, starting with a letter or digit. Optional `updated_at` is Unix time in seconds. Omit it to use file modification time. Keep each message at or below 4 KiB. Never include prompts, secrets or private paths. Only the latest 16 agents appear. Use the page chip for more rows, × for one agent or Clear for all. Dismissing a card leaves the hook file alone. Working expires after 30 minutes without updates. Disable **Coding agent monitor** to stop the watcher and ignore agent messages.
 
-## Local transfers
+## Share with a phone
 
-In Shelf select the files to offer, or leave the selection empty to offer all pinned files. Click **QR**. Scan with a mobile browser on the same trusted network. Tap a filename to download, or choose files and **Send files** to upload. The phone page needs no app or external assets. The desktop shows the link, completed file count and time remaining. Files arrive in `%USERPROFILE%\Downloads\Kubost` with unique names and are added to Shelf up to its 64-reference limit. Each upload is limited to 100 MiB per file.
+Open **Shelf**, select the files to share and click **QR**. With nothing selected, all pinned files are offered. Check the count before scanning. Raster images up to 25 MiB get a cropped thumbnail when Windows can decode them. Other cards use file icons.
 
-The QR link contains a secret. Anyone with the link and network access can transfer files. Local HTTP is unencrypted. Use trusted Wi-Fi and keep the code private. Click **Stop**, leave Shelf, hide the notch or wait five minutes to end access. Local network isolation or firewall rules can prevent a connection. Only open files you trust.
+| Mode | When to use it |
+| --- | --- |
+| **Wi-Fi** (default) | Both devices are on the same trusted network. Local HTTP is unencrypted. Client isolation or firewall rules can block access. |
+| **Internet** | The phone uses cellular data or another network. Install the optional helper with `winget install Cloudflare.cloudflared`, choose Internet and wait for the HTTPS QR. Kubost runs a temporary Cloudflare Quick Tunnel to a loopback listener. It never installs the helper for you. |
+
+Scan with the phone camera. No phone app is required. Filter by category or search filenames when more than eight files are shared. Tap a photo to zoom or use **Preview** to view supported media, text or PDFs. Browser and codec support varies. **Download** saves the original file in any format.
+
+- **Send to laptop** lists your choices and total size. Tap **Send files** and watch the progress bar. Allow up to 64 files per request and 100 MiB per file. Tunnel providers can impose lower request limits. Received files get unique names in `%USERPROFILE%\Downloads\Kubost` and join Shelf while space remains.
+- **Send link or note to laptop** replaces the Windows clipboard with up to 16 KiB of UTF-8 text. Check the laptop for confirmation before pasting. Kubost never opens the link.
+
+**Keep the QR private.** Anyone who can reach the link can read the shared files, upload files and replace your clipboard. Cloudflare terminates HTTPS in Internet mode and can see the URL and transferred content. Use **Stop**, leave Shelf or hide the notch to end the session early. Each link expires after five minutes. Changing mode closes the previous session and generates a new link. Verify received files and text before using them.
 
 ## Sky, location and prayer times
 
@@ -110,8 +120,8 @@ Kubost stores up to 250 lyric entries and 200 cover entries under `%APPDATA%\kub
 Use stable Rust with the Windows MSVC toolchain, Visual Studio C++ build tools and a Windows SDK. The SDK resource compiler embeds the executable icon when available. A missing compiler leaves the runtime icons available.
 
 ```powershell
-cargo build --release --offline --target-dir target/phase4-release
-.\target\phase4-release\release\kubost.exe
+cargo build --release --offline --target-dir target/phase5-release
+.\target\phase5-release\release\kubost.exe
 ```
 
 Offline builds require the crates in `Cargo.lock` to be present in the local Cargo cache. To populate a fresh cache on a connected build machine, run `cargo fetch --locked` once. Its UI uses Rust, Win32, Windows.UI.Composition, DirectComposition, Direct2D, DirectWrite and Taffy.

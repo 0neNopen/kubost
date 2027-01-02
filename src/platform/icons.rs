@@ -14,14 +14,14 @@ use windows::Win32::Graphics::Gdi::{
     SelectObject, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC,
     HGDIOBJ,
 };
-use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
+use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL;
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::UI::Shell::{
     IShellItemImageFactory, SHCreateItemFromParsingName, SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON,
-    SHGFI_LARGEICON, SIIGBF_RESIZETOFIT,
+    SHGFI_LARGEICON, SHGFI_USEFILEATTRIBUTES, SIIGBF_RESIZETOFIT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyIcon, DrawIconEx, PostMessageW, DI_MASK, DI_NORMAL, HICON,
+    DestroyIcon, DrawIconEx, LoadIconW, PostMessageW, DI_MASK, DI_NORMAL, HICON, IDI_APPLICATION,
 };
 
 use crate::core::events::AppEvent;
@@ -265,16 +265,20 @@ fn extract_via_shgetfileinfo(wide_path: &[u16]) -> Option<(u32, u32, Vec<u8>)> {
     let res = unsafe {
         SHGetFileInfoW(
             PCWSTR(wide_path.as_ptr()),
-            FILE_FLAGS_AND_ATTRIBUTES(0),
+            FILE_ATTRIBUTE_NORMAL,
             Some(&mut sfi),
             size_of::<SHFILEINFOW>() as u32,
-            SHGFI_ICON | SHGFI_LARGEICON,
+            SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES,
         )
     };
-    if res == 0 || sfi.hIcon.0.is_null() {
-        return None;
-    }
-    let _icon_guard = HIconGuard(sfi.hIcon);
+    // A file association can be missing or temporarily unavailable. Only
+    // the icon returned by the Shell is owned. LoadIconW returns a shared icon.
+    let _icon_guard = if res != 0 && !sfi.hIcon.0.is_null() {
+        Some(HIconGuard(sfi.hIcon))
+    } else {
+        sfi.hIcon = unsafe { LoadIconW(None, IDI_APPLICATION) }.ok()?;
+        None
+    };
 
     let hdc = unsafe { CreateCompatibleDC(None) };
     if hdc.0.is_null() {
@@ -366,7 +370,47 @@ fn extract_via_shgetfileinfo(wide_path: &[u16]) -> Option<(u32, u32, Vec<u8>)> {
     Some((ICON_SIZE_PX as u32, ICON_SIZE_PX as u32, bgra))
 }
 
+pub fn raster(path: &Path) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif"
+            )
+        })
+}
+fn thumbnail(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
+    use std::{
+        fs::File,
+        io::Read,
+        os::windows::fs::{MetadataExt, OpenOptionsExt},
+    };
+    use windows::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+    const LIMIT: u64 = 25 * 1024 * 1024;
+    if !raster(path) {
+        return None;
+    }
+    let f = File::options()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(path)
+        .ok()?;
+    let m = f.metadata().ok()?;
+    if !m.is_file() || m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 || m.len() > LIMIT
+    {
+        return None;
+    }
+    let mut data = vec![0; m.len() as usize];
+    (&f).read_exact(&mut data).ok()?;
+    super::media::decode_bitmap(&data, true)
+}
 fn extract_icon_bgra(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
+    if raster(path) {
+        return thumbnail(path).or_else(|| extract_via_shgetfileinfo(&path_to_wide_nul(path)?));
+    }
     let wide = path_to_wide_nul(path)?;
     extract_via_shell_item_image_factory(&wide).or_else(|| extract_via_shgetfileinfo(&wide))
 }
@@ -411,7 +455,7 @@ fn run_worker_loop<F>(
     }
 }
 
-/// Background STA COM worker that lazily extracts 48×48 premultiplied BGRA
+/// Background STA worker for 96×96 WIC previews and premultiplied Shell
 /// thumbnails/icons and posts `AppEvent::IconLoaded` + `WM_APP_WAKE` to the UI.
 pub struct IconWorker {
     tx_req: Option<Sender<Vec<PathBuf>>>,
@@ -479,6 +523,50 @@ impl Drop for IconWorker {
 mod tests {
     use super::*;
 
+    #[test]
+    fn wic_center_crop_is_bounded_and_other_files_fall_back() {
+        let _com = ComApartmentGuard::init_sta();
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("example.BMP");
+        let mut bmp = vec![0; 54 + 12 * 4 * 3];
+        bmp[..2].copy_from_slice(b"BM");
+        for (i, v) in [
+            (2, bmp.len() as u32),
+            (10, 54),
+            (14, 40),
+            (18, 12),
+            (22, 4),
+            (26, (24 << 16) | 1),
+        ] {
+            bmp[i..i + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        for (i, px) in bmp[54..].as_chunks_mut::<3>().0.iter_mut().enumerate() {
+            *px = if (4..8).contains(&(i % 12)) {
+                [11, 89, 234]
+            } else {
+                [199, 0, 0]
+            };
+        }
+        std::fs::write(&p, &bmp).unwrap();
+        let (w, h, data) = extract_icon_bgra(&p).unwrap();
+        assert_eq!((w, h), (96, 96));
+        assert!(data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|p| p == &[11, 89, 234, 255]));
+        let note = d.path().join("note.txt");
+        std::fs::write(&note, bmp).unwrap();
+        assert!(thumbnail(&note).is_none());
+        std::fs::write(&p, b"corrupt").unwrap();
+        assert!(thumbnail(&p).is_none());
+        assert_eq!(extract_icon_bgra(&p).unwrap().0, 48);
+        std::fs::File::create(&p)
+            .unwrap()
+            .set_len(25 * 1024 * 1024 + 1)
+            .unwrap();
+        assert!(thumbnail(&p).is_none());
+    }
     #[test]
     fn premultiplies_straight_alpha_bgra_pixels() {
         // One semi-transparent pixel (B=200, G=100, R=50, A=128) and one transparent pixel.

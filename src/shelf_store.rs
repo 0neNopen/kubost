@@ -246,6 +246,21 @@ mod tests {
         assert!(Shelf::load(dir).entries.is_empty());
     }
     #[test]
+    fn step_by_page_clamps_both_ends() {
+        let mut s = Shelf::default();
+        for i in 0..6 {
+            s.entries.push(Entry {
+                path: format!("item{i}").into(),
+                label: String::new(),
+                size: String::new(),
+            });
+        }
+        for (delta, first) in [(4, 2), (4, 2), (-4, 0), (-4, 0)] {
+            s.scroll(delta);
+            assert_eq!(s.first, first)
+        }
+    }
+    #[test]
     fn bounded_scroll_and_timed_confirmation() {
         let d = tempfile::tempdir().unwrap();
         let mut s = Shelf::default();

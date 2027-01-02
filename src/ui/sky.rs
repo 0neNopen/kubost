@@ -86,56 +86,155 @@ pub fn share(c: &mut Canvas, view: &Share) -> Result<()> {
                 start = end;
             }
         }
+    } else {
+        c.fill(QR_CARD, 14., rgb(WHITE), 0.04);
+        c.outline(QR_CARD, 14., rgb(WHITE), 0.12, c.px);
         c.text(
-            "Scan to transfer",
-            rect(208., 54., 238., 28.),
-            18,
+            if view.error.is_some() {
+                "Offline"
+            } else {
+                "Preparing…"
+            },
+            QR_CARD,
+            13,
             true,
-            false,
-            WHITE,
+            true,
+            SECONDARY,
         )?;
+    }
+    use crate::core::state::ShareMode;
+    let remote = view.mode == ShareMode::Internet;
+    c.fill(rect(204., 51., 239., 30.), 15., rgb(WHITE), 0.06);
+    for (area, label, active) in [(WIFI, "Wi-Fi", !remote), (INTERNET, "Internet", remote)] {
+        if active {
+            c.fill(area, 13., rgb(0x5ba8ff), 0.22);
+            c.outline(area, 13., rgb(0x91cdff), 0.30, c.px);
+        }
         c.text(
-            "Use trusted Wi-Fi  ·  HTTP",
-            rect(208., 82., 238., 21.),
+            label,
+            area,
             12,
+            true,
+            true,
+            if active { WHITE } else { SECONDARY },
+        )?;
+    }
+    let status = view.error.unwrap_or(if view.matrix.is_none() {
+        if remote {
+            "Connecting tunnel…"
+        } else {
+            "Preparing Wi-Fi…"
+        }
+    } else if remote {
+        "Internet · HTTPS Tunnel"
+    } else {
+        "Local Wi-Fi · HTTP"
+    });
+    c.text(status, SHARE_STATUS, 13, true, false, WHITE)?;
+    let scope = format!(
+        "{} {} {}",
+        if view.error.is_none() && view.matrix.is_some() {
+            "Sharing"
+        } else {
+            "Shelf ·"
+        },
+        view.files,
+        if view.selected {
+            "selected"
+        } else if view.files == 1 {
+            "file"
+        } else {
+            "files"
+        }
+    );
+    if let Some((title, _, ok)) = view.feedback {
+        c.fill(
+            SHARE_SCOPE,
+            9.,
+            rgb(if ok { 0x36e19a } else { 0xffba54 }),
+            0.14,
+        );
+        c.text(
+            title,
+            SHARE_SCOPE,
+            11,
+            true,
+            true,
+            if ok { 0x84f4c6 } else { 0xffc365 },
+        )?;
+    } else {
+        c.text(&scope, SHARE_SCOPE, 12, false, false, SECONDARY)?;
+    }
+    if remote && view.matrix.is_some() {
+        c.text(
+            "Scan to open · trycloudflare.com",
+            SHARE_HOST,
+            11,
             false,
             false,
             SECONDARY,
         )?;
-        let (base, key) = view.url.split_once("/t/").unwrap_or((&view.url, ""));
         c.text(
-            &format!("{base}/t/"),
-            rect(208., 105., 238., 18.),
+            "Anyone with the link has access.",
+            SHARE_KEY,
             11,
             false,
             false,
+            SECONDARY,
+        )?;
+    } else if let Some((base, key)) = view.url.split_once("/t/") {
+        c.text(
+            &format!("{base}/t/"),
+            SHARE_HOST,
+            10,
+            false,
+            false,
+            SECONDARY,
+        )?;
+        c.text(key, SHARE_KEY, 10, false, false, SECONDARY)?;
+    } else if view.error == Some("cloudflared not found") {
+        c.text("Install via", SHARE_HOST, 11, false, false, SECONDARY)?;
+        c.text(
+            "winget install Cloudflare.cloudflared",
+            SHARE_KEY,
+            11,
+            true,
+            false,
             WHITE,
         )?;
-        c.text(key, rect(208., 123., 238., 18.), 11, false, false, WHITE)?;
+    } else {
+        c.text(
+            if remote {
+                "Anyone with this link has access."
+            } else {
+                "Use a trusted network."
+            },
+            SHARE_HOST,
+            11,
+            false,
+            false,
+            SECONDARY,
+        )?;
+    }
+    if view.error.is_none() {
         c.text(
             &format!(
-                "{:02}:{:02}   ·   {} transfer{}",
+                "{:02}:{:02}  ·  {} transfer{}",
                 view.seconds / 60,
                 view.seconds % 60,
                 view.count,
                 if view.count == 1 { "" } else { "s" }
             ),
-            rect(208., 147., 146., 31.),
-            13,
+            SHARE_TIME,
+            12,
             true,
             false,
             0x8ad4ff,
         )?;
-    } else {
-        c.text(&view.url, rect(50., 78., 390., 53.), 16, true, true, WHITE)?;
     }
     c.fill(STOP, 12., rgb(WHITE), 0.12);
     c.text(
-        if view.matrix.is_some() {
-            "Stop"
-        } else {
-            "Back"
-        },
+        if view.error.is_some() { "Back" } else { "Stop" },
         STOP,
         13,
         true,

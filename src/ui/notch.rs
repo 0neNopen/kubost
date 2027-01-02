@@ -106,7 +106,7 @@ fn draw_surface(
         if f.live.overview.is_some()
             || f.live.pill.is_some()
             || f.live.compact_clock
-            || (f.panel > 0. && s.tab == Tab::Prayer)
+            || (f.panel > 0. && matches!(s.tab, Tab::Prayer | Tab::Shelf))
         {
             // Preserve the clear outer rim while giving colored status text a dark backing.
             let smoke = rgb(0x050e1b);
@@ -961,11 +961,44 @@ fn shelf(c: &mut Canvas, s: &Scene) -> Result<()> {
             SECONDARY,
         );
     }
+    if len > 4 {
+        let first = s.shelf.first;
+        for (r, hit, dir, enabled) in [
+            (SHELF_PREV, Hit::ShelfPrev, -1., first > 0),
+            (SHELF_NEXT, Hit::ShelfNext, 1., first + 4 < len),
+        ] {
+            let (x, y) = r.center();
+            c.fill(
+                r,
+                9.,
+                rgb(WHITE),
+                if s.hover == Some(hit) {
+                    0.18
+                } else if enabled {
+                    0.10
+                } else {
+                    0.04
+                },
+            );
+            let a = if enabled { 0.95 } else { 0.28 };
+            for dy in [-3.5, 3.5] {
+                c.line(
+                    (x - 1.6 * dir, y + dy),
+                    (x + 1.8 * dir, y),
+                    1.55,
+                    rgb(WHITE),
+                    a,
+                );
+            }
+        }
+        c.fill(SCROLLBAR, 1.25, rgb(WHITE), 0.10);
+        c.fill(scroll_thumb(first, len), 1.25, rgb(0xbddcff), 0.70);
+    }
     let count = s.shelf.selection_count();
     let label = if count > 0 {
         format!("{count} selected")
     } else if s.drag {
-        "Release to add files".into()
+        "Release to add".into()
     } else if len == 1 {
         "1 file".into()
     } else if len > 4 {
@@ -1057,7 +1090,11 @@ fn shelf(c: &mut Canvas, s: &Scene) -> Result<()> {
             }
         }
         let icon = icon(r);
-        if !c.image(&entry.path, icon, 4.)? {
+        if c.image(&entry.path, icon, 6.)? {
+            if crate::platform::icons::raster(&entry.path) {
+                c.outline(icon.inset(c.px * 0.5), 6., rgb(WHITE), 0.26, c.px);
+            }
+        } else {
             let paper = icon.inset(3.);
             c.outline(paper, 5., rgb(SECONDARY), 1., 1.5);
             for dy in [8., 13., 18.] {

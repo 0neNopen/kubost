@@ -53,6 +53,9 @@ pub enum Hit {
     Eject(Volume),
     Dismiss(Option<u64>),
     MoreLive,
+    ShelfPrev,
+    ShelfNext,
+    ShareMode(crate::core::state::ShareMode),
     Qr,
     Stop,
     Page(i32),
@@ -101,12 +104,32 @@ pub fn dismiss(i: usize) -> Rect {
 }
 pub const GEAR: Rect = rect(428., 10., 29., 29.);
 pub const CLOCK: Rect = rect(348., 12., 40., 26.);
-pub const COUNT: Rect = rect(39., 52., 151., 24.);
+pub const COUNT: Rect = rect(40., 52., 100., 24.);
+pub const SHELF_PREV: Rect = rect(144., 52., 24., 24.);
+pub const SHELF_NEXT: Rect = rect(172., 52., 24., 24.);
+pub const CARD_ZONE: Rect = rect(40., 80., 408., 100.);
+pub const SCROLLBAR: Rect = rect(42., 181., 404., 2.5);
+pub fn scroll_thumb(first: usize, len: usize) -> Rect {
+    let unit = SCROLLBAR.w / len.max(4) as f32;
+    rect(
+        SCROLLBAR.x + unit * first.min(len.saturating_sub(4)) as f32,
+        SCROLLBAR.y,
+        4. * unit,
+        SCROLLBAR.h,
+    )
+}
 pub const QR: Rect = rect(206., 52., 42., 24.);
 pub const SELECT_ALL: Rect = rect(267., 52., 82., 24.);
 pub const REMOVE_OR_CLEAR: Rect = rect(361., 52., 88., 24.);
 pub const QR_CARD: Rect = rect(51., 53., 135., 135.);
-pub const STOP: Rect = rect(365., 146., 76., 33.);
+pub const WIFI: Rect = rect(206., 53., 111., 26.);
+pub const INTERNET: Rect = rect(319., 53., 122., 26.);
+pub const SHARE_STATUS: Rect = rect(206., 82., 235., 19.);
+pub const SHARE_SCOPE: Rect = rect(206., 101., 235., 18.);
+pub const SHARE_HOST: Rect = rect(206., 120., 235., 15.);
+pub const SHARE_KEY: Rect = rect(206., 135., 235., 15.);
+pub const SHARE_TIME: Rect = rect(206., 153., 155., 32.);
+pub const STOP: Rect = rect(365., 153., 76., 32.);
 pub const BACK: Rect = rect(19., 91., 17., 34.);
 pub const FORWARD: Rect = rect(452., 91., 17., 34.);
 pub const CITY: Rect = rect(46., 56., 191., 22.);
@@ -262,7 +285,21 @@ pub fn hit(
         return None;
     }
     if state.share.is_some() {
+        use crate::core::state::ShareMode;
+        for (r, mode) in [(WIFI, ShareMode::Wifi), (INTERNET, ShareMode::Internet)] {
+            if r.contains(x, y) {
+                return Some(Hit::ShareMode(mode));
+            }
+        }
         return STOP.contains(x, y).then_some(Hit::Stop);
+    }
+    if len > 4 {
+        if first > 0 && SHELF_PREV.contains(x, y) {
+            return Some(Hit::ShelfPrev);
+        }
+        if first + 4 < len && SHELF_NEXT.contains(x, y) {
+            return Some(Hit::ShelfNext);
+        }
     }
     if QR.contains(x, y) {
         return Some(Hit::Qr);
@@ -398,12 +435,25 @@ mod tests {
     #[test]
     fn all_six_layouts_are_disjoint() {
         for (i, mut boxes) in [
-            vec![COUNT, QR, SELECT_ALL, REMOVE_OR_CLEAR],
+            vec![
+                COUNT,
+                SHELF_PREV,
+                SHELF_NEXT,
+                QR,
+                SELECT_ALL,
+                REMOVE_OR_CLEAR,
+                SCROLLBAR,
+            ],
             vec![
                 QR_CARD,
+                WIFI,
+                INTERNET,
+                SHARE_STATUS,
+                SHARE_SCOPE,
+                SHARE_HOST,
+                SHARE_KEY,
+                SHARE_TIME,
                 STOP,
-                rect(208., 58., 236., 83.),
-                rect(208., 147., 146., 31.),
             ],
             vec![COVER, TITLE, ARTIST, SEEK],
             vec![COVER, TITLE, ARTIST, seek(1.)],
@@ -542,6 +592,37 @@ mod tests {
             ),
             None
         );
+    }
+    #[test]
+    fn shelf_hit_targets_gaps_and_thumb() {
+        let mut state = crate::core::state::State::new(Default::default(), 1);
+        let at = |s: &crate::core::state::State, r: Rect, first, len| {
+            let (x, y) = r.center();
+            hit(s, first, len, x, y)
+        };
+        for r in [SHELF_PREV, SHELF_NEXT] {
+            assert_eq!(at(&state, r, 0, 4), None)
+        }
+        assert_eq!(at(&state, SHELF_NEXT, 0, 6), Some(Hit::ShelfNext));
+        assert_eq!(at(&state, SHELF_NEXT, 2, 6), None);
+        assert_eq!(at(&state, SHELF_PREV, 2, 6), Some(Hit::ShelfPrev));
+        assert_eq!(at(&state, SHELF_PREV, 0, 6), None);
+        for r in &cards()[..3] {
+            assert!(CARD_ZONE.contains(r.x + r.w + 4., 120.))
+        }
+        assert!(!CARD_ZONE.contains(182., 24.));
+        for n in 5..=64 {
+            let thumb = scroll_thumb(n - 4, n);
+            assert!((thumb.w / SCROLLBAR.w - 4. / n as f32).abs() < 0.00001);
+            assert!((thumb.x + thumb.w - SCROLLBAR.x - SCROLLBAR.w).abs() < 0.001);
+        }
+        state.share = Some(crate::core::state::Share::new("test".into()));
+        assert_eq!(at(&state, SHELF_NEXT, 0, 6), None);
+        assert_eq!(
+            at(&state, INTERNET, 0, 6),
+            Some(Hit::ShareMode(crate::core::state::ShareMode::Internet))
+        );
+        assert_eq!(at(&state, STOP, 0, 6), Some(Hit::Stop));
     }
     #[test]
     fn shelf_checkbox_icon_and_remove_are_separate() {

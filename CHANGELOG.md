@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.0 · Phase 5
+
+- Share a Shelf selection for five minutes over Wi-Fi or an optional Cloudflare Quick Tunnel. Internet mode uses a loopback listener and a Windows job. QR capacity now reaches 152 bytes at version 8-M.
+- Browse eight files per page on a phone with category counts, search, separate previews and downloads, media seeking, upload progress and notes sent to the laptop clipboard.
+- Scroll across Shelf with a precision touchpad, step through four cards at a time and recognize local images from rounded WIC thumbnails.
+- Added synthetic QR pixel decoding, loopback protocol tests, offline client checks and ten native captures. Release builds use `target/phase5-release` with no additional crates.
+
 ## 1.4.0 · Phase 4
 
 - Replaced rectangular window blur with a composition backdrop clipped to the animated shell, a lighter glass veil and a shared foreground mask.

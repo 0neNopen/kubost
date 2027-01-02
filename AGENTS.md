@@ -4,9 +4,9 @@ Kubost is an MIT-licensed, offline-capable Windows 11 Dynamic Notch written in R
 
 ## Working tree and host
 
-1. Inspect `git status --short --branch` and `git rev-parse HEAD main` before editing. Branch new work from local main. Continue on the assigned feature branch when it already exists. Phase 4 (1.4.0) starts on `feat/phase4-glass-media-astrolabe` at base `44b861d`.
+1. Inspect `git status --short --branch` and `git rev-parse HEAD main` before editing. Branch new work from local main. Continue on the assigned feature branch when it already exists. Phase 5 (1.5.0) starts on `feat/phase5-shelf-qr-powerhouse` at base `5d8baf0`.
 2. Preserve existing work, including untracked source files. Leave changes unstaged and uncommitted for the lead reviewer. Never edit main, commit, push, merge, rebase or discard another contributor’s changes.
-3. Leave other running apps, the real roaming profile, Registry Run values, taskbar visibility and system animation preferences alone. Never launch the normal executable for automated verification. Build releases under `target/phase4-release`.
+3. Leave other running apps, the real roaming profile, Registry Run values, taskbar visibility and system animation preferences alone. Never launch the normal executable for automated verification. Build releases under `target/phase5-release`.
 4. Use temporary directories, synthetic data, the offscreen probe and PID-scoped observations. Capture only Kubost’s own render targets. Do not send real commands to players, launch files, register sign-in, interact with third-party drop targets or capture the desktop during tests. Let the probe clean up its own disposable files, windows, workers and COM objects.
 
 ## Product and visual scope
@@ -24,11 +24,13 @@ Kubost is an MIT-licensed, offline-capable Windows 11 Dynamic Notch written in R
 - Keep General, Appearance, Music, Shelf, Sky & Prayer, Live and About in the dedicated native Control Panel. Draw and hit-test with shared bounds. Keep the preview on the production rendering path. Use the validated 80, 120 or 220 ms `hover_delay_ms` for entry. Click and drag bypass dwell.
 
 - The floating sliver is 10 DIP high at y = 4. Keep its native hit region within those bounds. Match shape transitions, input offsets, glints and drag lean to the drawn shell.
-- QR is a five-minute, explicit Shelf session for trusted Wi-Fi. Use system randomness, a 128-bit secret per session, index-only downloads, bounded multipart uploads and no external assets. Stop must close active sockets and release the worker. Bind only to `127.0.0.1:0` in automated tests. Probe captures use a synthetic matrix and never start the server.
+- Keep Shelf paging and fractional scrolling separate from tab navigation. Limit WIC to regular non-reparse rasters of at most 25 MiB. Reuse the shared 96 px crop and fall back to a Shell icon.
+- QR starts explicitly for five minutes on Wi-Fi. On Internet, bind only to loopback and own the optional Quick Tunnel in a kill-on-close job from creation. Rotate the 128-bit secret on mode changes. Use index-only downloads, allowlisted previews, single byte ranges, bounded uploads and notes. Keep all phone assets local. Stop closes sockets and workers.
+- Verification uses temporary files and `127.0.0.1:0` only. Never launch a tunnel, access the system clipboard, or contact live endpoints in tests or the probe. Independently decode both synthetic URLs from the rendered QR pixels. Run `node tools/check-mobile.mjs` for offline client checks.
 - Automatic city detection, weather, weather effects and local prayer calculation start enabled. Protect IP-derived location and forecast caches. Automatic lookup uses a six-hour interval, weather 30 minutes. Manual selection and the prayer calculation must work without network access. Use the city time zone, Kemenag RI by default and a ten-minute reminder. Keep the alternate methods selectable.
 - Live uses four independent default-on switches. Handle volume changes from WM_DEVICECHANGE, never poll for USB or Bluetooth and keep device I/O off the UI thread. Use RIDEV_INPUTSINK only while the Caps Lock switch is enabled. Ignore other keys inside the message loop. Never hook global input, log keystrokes, inject code or open other app processes.
 - Keep Live notifications local to the desktop logon. Accept bounded, sanitized status messages only. Never read agent histories, log message contents or execute hooks. Tests use temporary directories and send WM_COPYDATA only to the isolated probe HWND. Never eject real hardware or control a real player during verification.
-- Keep all release artifacts including the probe under `target/phase4-release`. Keep verification offline and all captures outside the repository.
+- Keep all release artifacts including the probe under `target/phase5-release`. Keep verification offline and all captures outside the repository.
 
 ## Module map
 
@@ -57,7 +59,7 @@ Run from the root using a populated Cargo cache. Preserve WARP compatibility on 
 cargo fmt --check
 cargo clippy --offline --all-targets -- -D warnings
 cargo test --offline
-cargo build --release --offline --target-dir target/phase4-release
+cargo build --release --offline --target-dir target/phase5-release
 git diff --check
 ```
 

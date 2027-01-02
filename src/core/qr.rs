@@ -1,17 +1,19 @@
-//! QR Model 2, byte mode, level M. Versions below 7 carry their version in
-//! the symbol size. Only format information needs a separate BCH field.
+//! QR Model 2, byte mode, level M, versions 2 through 8.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Qr {
     pub size: usize,
     modules: Vec<bool>,
 }
 pub const QUIET: usize = 4;
-const BLOCKS: [(usize, usize, usize); 5] = [
-    (1, 28, 16),
-    (1, 44, 26),
-    (2, 32, 18),
-    (2, 43, 24),
-    (4, 27, 16),
+// Total data codewords, number of RS blocks and check bytes per block.
+const BLOCKS: [(usize, usize, usize); 7] = [
+    (28, 1, 16),
+    (44, 1, 26),
+    (64, 2, 18),
+    (86, 2, 24),
+    (108, 4, 16),
+    (124, 4, 18),
+    (154, 4, 22),
 ];
 fn mul(mut x: u8, mut y: u8) -> u8 {
     let mut v = 0;
@@ -45,7 +47,7 @@ fn parity(data: &[u8], n: usize) -> Vec<u8> {
     }
     result
 }
-fn codewords(bytes: &[u8], (blocks, len, ecc): (usize, usize, usize)) -> Vec<u8> {
+fn codewords(bytes: &[u8], (capacity, blocks, ecc): (usize, usize, usize)) -> Vec<u8> {
     let mut data = vec![0x40 | (bytes.len() >> 4) as u8];
     let mut prev = bytes.len() as u8;
     for &b in bytes {
@@ -53,19 +55,26 @@ fn codewords(bytes: &[u8], (blocks, len, ecc): (usize, usize, usize)) -> Vec<u8>
         prev = b;
     }
     data.push(prev << 4);
-    for i in data.len()..blocks * len {
+    for i in data.len()..capacity {
         data.push(if (i - bytes.len()).is_multiple_of(2) {
             0xec
         } else {
             0x11
         })
     }
-    let checks: Vec<_> = data.chunks_exact(len).map(|b| parity(b, ecc)).collect();
-    let mut stream = vec![];
-    for j in 0..len {
-        for b in data.chunks_exact(len) {
-            stream.push(b[j]);
-        }
+    // The two longer blocks in version 8 contribute an extra column.
+    let mut groups = Vec::with_capacity(blocks);
+    let mut rest = data.as_slice();
+    for i in 0..blocks {
+        let len = capacity / blocks + usize::from(i >= blocks - capacity % blocks);
+        let (chunk, tail) = rest.split_at(len);
+        groups.push(chunk);
+        rest = tail;
+    }
+    let checks: Vec<_> = groups.iter().map(|b| parity(b, ecc)).collect();
+    let mut stream = Vec::with_capacity(capacity + blocks * ecc);
+    for j in 0..capacity.div_ceil(blocks) {
+        stream.extend(groups.iter().filter_map(|b| b.get(j).copied()));
     }
     for j in 0..ecc {
         for b in &checks {
@@ -91,7 +100,7 @@ impl Qr {
     pub fn encode(bytes: &[u8]) -> Option<Self> {
         let v = BLOCKS
             .iter()
-            .position(|&(b, l, _)| bytes.len() <= b * l - 2)?;
+            .position(|&(capacity, _, _)| bytes.len() <= capacity - 2)?;
         let words = codewords(bytes, BLOCKS[v]);
         let n = 25 + 4 * v;
         let mut fields = vec![None; n * n];
@@ -107,10 +116,34 @@ impl Qr {
                 }
             }
         }
-        let a = n - 7;
-        for y in a - 2..=a + 2 {
-            for x in a - 2..=a + 2 {
-                put(x, y, a.abs_diff(x).max(a.abs_diff(y)) != 1)
+        let version = v + 2;
+        let centers = if version < 7 {
+            vec![6, n - 7]
+        } else {
+            vec![6, n / 2, n - 7]
+        };
+        for &cy in &centers {
+            for &cx in &centers {
+                if (cy == 6 && (cx == 6 || cx == n - 7)) || (cx == 6 && cy == n - 7) {
+                    continue;
+                }
+                for y in cy - 2..=cy + 2 {
+                    for x in cx - 2..=cx + 2 {
+                        put(x, y, cx.abs_diff(x).max(cy.abs_diff(y)) != 1)
+                    }
+                }
+            }
+        }
+        if version >= 7 {
+            let mut rem = version;
+            for _ in 0..12 {
+                rem = (rem << 1) ^ if rem & 0x800 != 0 { 0x1f25 } else { 0 };
+            }
+            let bits = version << 12 | rem;
+            for i in 0..18 {
+                let (a, b) = (n - 11 + i % 3, i / 3);
+                put(a, b, bits & (1 << i) != 0);
+                put(b, a, bits & (1 << i) != 0);
             }
         }
         put(8, n - 8, true);
@@ -165,7 +198,7 @@ impl Qr {
                     }
                     right -= 2;
                 }
-                debug_assert_eq!(bit, words.len() * 8 + 7);
+                debug_assert_eq!(bit, words.len() * 8 + if version < 7 { 7 } else { 0 });
                 Self {
                     size: n,
                     modules: cells.into_iter().map(Option::unwrap).collect(),
@@ -227,6 +260,9 @@ impl Qr {
     }
 }
 #[cfg(test)]
+#[path = "../../tools/qr_check.rs"]
+mod qr_check;
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -242,10 +278,15 @@ mod tests {
             (84, 37),
             (85, 41),
             (106, 41),
+            (107, 45),
+            (122, 45),
+            (123, 49),
+            (152, 49),
         ] {
-            let data = vec![b'a'; len];
+            let data: Vec<_> = (0..len).map(|v| (v * 193 + 58) as u8).collect();
             let q = Qr::encode(&data).unwrap();
             assert_eq!(q.size, n);
+            assert_eq!(qr_check::decode(n, |x, y| q.dark(x, y)), data);
             assert_eq!(Some(q.clone()), Qr::encode(&data));
             for (x, y) in [(0, 0), (n - 7, 0), (0, n - 7)] {
                 for i in 0..7 {
@@ -265,18 +306,16 @@ mod tests {
                 }
             }
         }
-        assert!(Qr::encode(&[0; 107]).is_none());
+        assert!(Qr::encode(&[0; 153]).is_none());
     }
     #[test]
-    fn independent_syndromes_are_zero() {
-        for (_, len, ecc) in BLOCKS {
-            let mut block: Vec<u8> = (0..len as u8).collect();
-            block.extend(parity(&block, ecc));
-            let mut root = 1;
-            for _ in 0..ecc {
-                assert_eq!(block.iter().fold(0, |sum, b| mul(sum, root) ^ b), 0);
-                root = mul(root, 2);
-            }
+    fn independently_decode_both_origins() {
+        for url in [qr_check::LAN, qr_check::HTTPS] {
+            let q = Qr::encode(url.as_bytes()).unwrap();
+            assert_eq!(
+                qr_check::decode(q.size, |x, y| q.dark(x, y)),
+                url.as_bytes()
+            );
         }
     }
 }

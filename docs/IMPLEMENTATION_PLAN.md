@@ -1,4 +1,4 @@
-# Kubost 1.4.0 implementation and validation
+# Kubost 1.5.0 implementation and validation
 
 ## Delivery sequence
 
@@ -16,9 +16,14 @@
 - Round-trip `hover_delay_ms`, `power_animations` and `persist_shelf` with temporary files. Check the retired percentage key, invalid delays, disabled motion and switching storage in both directions.
 - Test all seven Control Panel pages with WARP. Check that every target is disjoint, each preview changes on replay, the two confirmations are independent and deadlines stop at rest.
 
-## Phase 4 checks
+## Phase 5 checks
 
-- Build 1.4.0 under `target/phase4-release` with the existing offline cache. Only the already locked numeric bindings become a direct dependency. Compare package versions with main.
+- Build 1.5.0 under `target/phase5-release` with the offline cache. Compare Cargo.lock with main allowing only the package version to change.
+- Decode both rendered QR samples using the independent reader in `tools/qr_check.rs`. Check function patterns, format, version fields, parity per block, URL bytes and the 152-byte boundary. Test tunnel origin parsing and fixed arguments with synthetic input. Never start cloudflared or write the host clipboard during verification.
+- Use temporary files and loopback only for preview allowlists, Range responses, attachment access, metadata escaping, uploads, text limits and interruption. Run `node tools/check-mobile.mjs` with no packages or browser to exercise the embedded JavaScript against synthetic elements, file lists and upload progress.
+- Inspect the ten Shelf captures in the gallery. Check first and last positions in both materials, real WIC thumbnails from generated rasters, both QR modes, connecting and missing-helper states, and compact link and note feedback. Check fractional scrolling, clamping and disjoint hit regions. Repeat the full quiet, teardown and GPU gates.
+
+## Phase 4 regression checks
 - Exercise the real composition path adapter at fractional and double scale. Read the installed clip back from the sprite, rasterize its physical geometry and compare it with the independent DIP shell and foreground alpha. Require zero paint in all transparent exterior pixels and nonempty coverage. Check attached ears, floating gap, both slivers, lean and slide. This does not test cross-window backdrop availability on a live desktop.
 - Use fixtures only for selection, exclusion, suffixes, dashes, commas, silence, mute, swapped matches, errors and cached misses. Never enumerate host sessions or send transport keys during verification.
 - Check the dial and all five strips at three times of day, including tomorrow’s Subuh. Assert disjoint text, city, divider, rows, header and navigation. Compare repeat captures byte for byte.
@@ -33,9 +38,9 @@
 ## Phase 3A checks
 
 - Compare attached and floating shells over white and dark test mattes with each material. Confirm the floating sliver occupies y = 4 through 14 DIP and leaves the upper gap open. Verify cursor glint and contour lean with synthetic positions.
-- Encode versions 2–6 and verify format, quiet zones, deterministic output and parity. Test the server only at `127.0.0.1:0` with temporary files. Verify wrong links, indexed downloads, split multipart delimiters, safe naming, per-file limits, interruption, Stop and expiry. The probe uses a reserved test URL without binding a socket.
+- Encode versions 2–8 and verify format, quiet zones, deterministic output and parity. Test the server only at `127.0.0.1:0` with temporary files. Verify wrong links, indexed downloads, split multipart delimiters, safe naming, per-file limits, interruption, Stop and expiry. The probe uses a reserved test URL without binding a socket.
 - Verify six moods, offline zone conversion, cache intervals, solar order, date rollover, countdown, arrival and the optional tab order. Cover all six expanded layouts and both city picker layouts with disjoint bounds.
-- The build retains the locked dependency graph. Windows features add cryptographic randomness and native time-zone support. Run the offline gates with `target/phase4-release` and the extended GPU check.
+- The build retains the locked dependency graph. Windows features add cryptographic randomness and native time-zone support. Run the offline gates with `target/phase5-release` and the extended GPU check.
 
 ## Playback and input regression checks
 
@@ -46,14 +51,14 @@
 
 ## Brand assets
 
-Run `cargo run --offline --release --example brand --target-dir target/phase4-release` after changing Kubo’s icon geometry. Keep the SVG shield and Control Panel emblems in sync. Compare the paired visors across all seven sizes and check the 16 and 20 px tray cutouts at actual size. Rebuild the release executable and inspect resource group 101 and its referenced icon payloads. Verify light and dark tray contrast.
+Run `cargo run --offline --release --example brand --target-dir target/phase5-release` after changing Kubo’s icon geometry. Keep the SVG shield and Control Panel emblems in sync. Compare the paired visors across all seven sizes and check the 16 and 20 px tray cutouts at actual size. Rebuild the release executable and inspect resource group 101 and its referenced icon payloads. Verify light and dark tray contrast.
 
 ## Isolated probe
 
 From the repository root in PowerShell, run the following after the normal release build.
 
 ```powershell
-cargo build --offline --release --example probe --target-dir target/phase4-release
+cargo build --offline --release --example probe --target-dir target/phase5-release
 .\tools\verify.ps1
 ```
 
@@ -95,7 +100,7 @@ Interpret CPU zero at the operating system counter’s resolution. A single sche
 
 ### Extended GPU check
 
-The verification script also runs `.\target\phase4-release\release\examples\probe.exe --gpu` for a longer stress pass. It omits the quiet samples and Control Panel teardown check, cycles through all five tabs 120 times in floating glass with alternating Shelf and synthetic QR views, discards all images, then samples DXGI again after six seconds on the same device. This separates application cache counts from driver-reported allocations.
+The verification script also runs `.\target\phase5-release\release\examples\probe.exe --gpu` for a longer stress pass. It omits the quiet samples and Control Panel teardown check, cycles through all five tabs 120 times in floating glass with alternating Shelf and synthetic QR views, discards all images, then samples DXGI again after six seconds on the same device. This separates application cache counts from driver-reported allocations.
 
 ## Integration review
 

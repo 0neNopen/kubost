@@ -1,4 +1,4 @@
-# Kubost 1.4.0 design system
+# Kubost 1.5.0 design system
 
 ## Surface and spacing
 
@@ -27,6 +27,12 @@ Keep the base Liquid Glass veil at 31% smoke over a 14 DIP balanced blur with 1.
 ## Expanded navigation and sky
 
 The header has a segmented switcher for Shelf, Music, Weather, Prayer and Live in that order. Remove disabled segments and dots. The side arrows sit in dedicated gutters. Active indicators measure 16 × 4. Reserve space for Kubo between navigation and time.
+
+Place the count and two small rounded step buttons before QR. Dim unavailable directions. Hide both steppers and the 2.5 DIP track for four or fewer files. The thumb spans four divided by the file count. Place it between the card bottoms and the page dots. Crop local rasters to a centered square with a soft corner and a single physical pixel rim.
+
+Use separate Wi-Fi and Internet segments above the mode, sharing scope and address. For public links show the tunnel domain and access warning. Leave space for progress, a countdown and Stop. A missing helper gets inline installation guidance. Use an emerald confirmation for copied links and notes, amber on clipboard failure. Keep the content private.
+
+On the phone, use dark translucent cards with wrapped names. Give the preview tile its own hit area. Place Preview and a bright Download action together in a distinct footer. Keep category chips scrollable and file pages short. Release media and object URLs when dismissed or replaced.
 
 Use a white QR card with four clear modules and whole-pixel module pitch at rest. Separate QR from the selection and removal controls. A sapphire drag highlight follows a lower contour that leans by at most four units. A 480 ms ripple radiates from the pointer or the center for phone uploads.
 

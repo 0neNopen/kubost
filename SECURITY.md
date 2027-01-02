@@ -20,7 +20,7 @@ Monitoring starts enabled. Only explicitly supplied status drops under `%APPDATA
 
 The optional raw keyboard sink inspects only the virtual key needed to recognize Caps Lock, discards other input immediately and unregisters on disable. No input history is kept. Hardware reads and safe ejection run on a worker. Close open files before using Eject. A busy result means removal was not confirmed. Check Windows before unplugging a device.
 
-Use the isolated probe under `target/phase4-release` for review. It uses synthetic hardware, media and agent data with its own window and temporary directory.
+Use the isolated probe under `target/phase5-release` for review. It uses synthetic hardware, media and agent data with its own window and temporary directory.
 
 ## Local trust boundaries
 
@@ -33,4 +33,10 @@ Enabling startup writes the quoted executable path to the current user’s Run k
 
 Automatic city detection and weather are on by default. IP geolocation exposes the request IP to its provider. Forecasts send coordinates and submitted city searches send the query. Treat the local caches as private. For offline prayer times select a built-in city and disable weather.
 
-QR sharing starts a temporary listener on all IPv4 interfaces with a fresh 128-bit URL secret. It uses HTTP, so network observers can read both content and the secret. Only use it on a trusted network. Stop sharing to invalidate the URL. The listener offers a fixed set of file handles by index. Incoming files are untrusted. Kubost saves them with new names and never launches an upload automatically. Removing a Shelf reference leaves the received file in Downloads.
+## Shelf transfer in 1.5.0
+
+The QR contains a bearer secret generated from 128 random bits. Anyone with a reachable link can download offered files, upload untrusted files and replace the laptop clipboard. Network observers on the Wi-Fi route can see HTTP traffic and the secret. Internet mode exposes a public HTTPS endpoint through Cloudflare, which terminates TLS and can read paths and content. This is unsuitable for confidential transfers. Trust the helper installation and local PATH before enabling it.
+
+The Internet listener binds exclusively to loopback. Kubost starts the helper directly under a kill-on-close job, accepts only an exact HTTPS Quick Tunnel origin, and discards the logs. Stop, mode change, leaving Shelf, expiry and shutdown invalidate the session. There is no automatic fallback from Internet to LAN. Neither the capability nor received text belongs in logs.
+
+Downloads use only indices into opened regular files. HTML, SVG and unknown formats are attachment-only. The embedded page loads no remote assets. Previews use an allowlist, sandboxed PDFs and plain text up to 256 KiB. Uploads are capped at 64 files per request and 100 MiB each. Disk space and repeated requests remain the user's responsibility. Incoming files receive unique names and are never launched. Removing a reference leaves the received file in Downloads. Review the contents before opening files or pasting notes, especially into terminals. Windows clipboard history or synchronization can retain copied text.

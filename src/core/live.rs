@@ -155,6 +155,27 @@ impl Live {
             _ => true,
         });
     }
+    pub fn beam(&mut self, now: u64, text: &str, copied: bool) -> &'static str {
+        let text = text.trim();
+        let link = !text.contains(char::is_whitespace)
+            && text.split_once("://").is_some_and(|(scheme, host)| {
+                (scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
+                    && !host.is_empty()
+            });
+        let title = match (link, copied) {
+            (_, false) => "Clipboard unavailable",
+            (true, true) => "Link received · Copied",
+            _ => "Note received · Copied",
+        };
+        self.show(
+            now,
+            3500,
+            Kind::Notice,
+            title.into(),
+            if copied { Tone::Success } else { Tone::Warn },
+        );
+        title
+    }
     pub fn caps(&mut self, now: u64, on: bool) {
         self.show(
             now,
@@ -488,6 +509,19 @@ mod tests {
             .pill
             .is_none());
         assert_eq!(due, NEVER);
+    }
+    #[test]
+    fn beam_titles_and_expiry_do_not_reveal_content() {
+        let mut l = Live::default();
+        assert_eq!(
+            l.beam(100, "https://fixture.invalid/abcd", true),
+            "Link received · Copied"
+        );
+        let mut due = u64::MAX;
+        assert!(l.sample(3599, true, false, false, &mut due).pill.is_some());
+        assert!(l.sample(3600, true, false, false, &mut due).pill.is_none());
+        assert_eq!(l.beam(3600, "private", true), "Note received · Copied");
+        assert_eq!(l.beam(3600, "private", false), "Clipboard unavailable");
     }
     #[test]
     fn caps_and_connected_battery_pills_return_to_exact_rest() {

@@ -21,6 +21,12 @@ pub enum AppEvent {
     Live(super::agents::Message),
     Hardware(super::live::Hardware),
     CapsLockChanged(bool),
+    TextReceived(String),
+    ShareReady {
+        end: std::time::Instant,
+        url: Result<String, &'static str>,
+        files: usize,
+    },
     Transfer {
         end: std::time::Instant,
         path: Option<PathBuf>,

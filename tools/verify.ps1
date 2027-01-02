@@ -1,7 +1,7 @@
 # Run from the repository root after building the release probe example.
 param([string]$OutputDirectory = (Join-Path ([IO.Path]::GetTempPath()) ("Kubost-" + [guid]::NewGuid().ToString("N"))), [switch]$CapturesOnly)
 $ErrorActionPreference = 'Stop'
-$exe = (Resolve-Path 'target/phase4-release/release/examples/probe.exe').Path
+$exe = (Resolve-Path 'target/phase5-release/release/examples/probe.exe').Path
 if (!(Test-Path -LiteralPath $OutputDirectory)) { New-Item -ItemType Directory -Path $OutputDirectory | Out-Null }
 $OutputDirectory = (Resolve-Path -LiteralPath $OutputDirectory).Path
 if ($OutputDirectory.StartsWith((Get-Location).Path + '\',[StringComparison]::OrdinalIgnoreCase)) { throw 'Choose a new temporary directory outside the repository.' }
@@ -16,7 +16,8 @@ foreach ($file in (Get-ChildItem -LiteralPath $OutputDirectory -Filter '*.bmp' -
     Remove-Item -LiteralPath $file.FullName
 }
 "Captured native surfaces in $OutputDirectory"
-foreach ($required in 'astrolabe-glass-before-subuh','astrolabe-obsidian-before-subuh','astrolabe-glass-before-ashar','astrolabe-obsidian-before-ashar','astrolabe-glass-after-isya','astrolabe-obsidian-after-isya',
+foreach ($required in 'shelf-six-glass','shelf-six-obsidian','shelf-last-glass','shelf-last-obsidian','shelf-qr-wifi','shelf-qr-internet','shelf-connecting','shelf-missing','shelf-beam-link','shelf-beam-note',
+    'astrolabe-glass-before-subuh','astrolabe-obsidian-before-subuh','astrolabe-glass-before-ashar','astrolabe-obsidian-before-ashar','astrolabe-glass-after-isya','astrolabe-obsidian-after-isya',
     'external-player','clip-attached-white','clip-island-white','clip-sliver-white','clip-floating-sliver-white','clip-lean-white','clip-slide-white',
     'floating-sliver','floating-glass-white','attached-glass-dark','qr-transfer','ripple','weather-rain','weather-day','weather-night','kubo-umbrella','kubo-sunglasses','prayer-night','prayer-noon','sky-auto','sky-manual',
     'live-usb','live-busy','live-ejected','live-caps-on','live-caps-off','live-bluetooth','live-timer','live-timer-music','live-long-usb','live-long-bluetooth',
@@ -24,16 +25,16 @@ foreach ($required in 'astrolabe-glass-before-subuh','astrolabe-obsidian-before-
     'live-timer-done','live-sleep-done','live-idle-obsidian','live-idle-glass','live-active-obsidian','live-active-glass','live-settings') {
     if (!(Test-Path -LiteralPath (Join-Path $OutputDirectory "$required.png"))) { throw "Missing $required" }
 }
-$items = Get-ChildItem -LiteralPath $OutputDirectory -Filter '*.png' -File | Sort-Object @{Expression={if ($_.BaseName -like 'astrolabe-*') {0} elseif ($_.BaseName -like 'clip-*') {1} else {2}}},Name
+$items = Get-ChildItem -LiteralPath $OutputDirectory -Filter '*.png' -File | Sort-Object @{Expression={if ($_.BaseName -like 'shelf-*') {-1} elseif ($_.BaseName -like 'astrolabe-*') {0} elseif ($_.BaseName -like 'clip-*') {1} else {2}}},Name
 $gallery = @"
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>Kubost 1.4.0 · Native captures</title>
+<title>Kubost 1.5.0 · Native captures</title>
 <style>
 body{background:#101114;color:#eff2f7;font:15px Segoe UI,sans-serif;margin:4vw}
 h1{font-size:26px}main{display:grid;gap:18px;grid-template-columns:repeat(auto-fit,minmax(min(100%,480px),1fr))}
 figure{margin:0;background:#1a1c21;padding:16px;border-radius:15px}figcaption{margin-bottom:12px;color:#ccd3df}
 img{display:block;max-width:100%;margin:auto}p{color:#a6aab5}
-</style><h1>Kubost 1.4.0</h1><p>Isolated native captures · Open a frame at its original size</p><main>
+</style><h1>Kubost 1.5.0</h1><p>Isolated native captures · Open a frame at its original size</p><main>
 "@
 foreach ($item in $items) {
     $file = [Net.WebUtility]::HtmlEncode($item.Name)

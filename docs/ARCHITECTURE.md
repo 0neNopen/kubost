@@ -1,4 +1,4 @@
-# Kubost 1.4.0 architecture
+# Kubost 1.5.0 architecture
 
 ## Ownership
 
@@ -74,11 +74,27 @@ Mouse-down records the path, hit target, Ctrl state and physical position. Motio
 
 Checkboxes and Ctrl+click toggle membership. Select all and Deselect affect the entire set. Selection changes cancel pending removal. While the non-activating Shelf is open outside a drag, the dispatcher checks Escape every 40 ms and prunes missing paths every two seconds. The first Escape clears any selection. The next dismisses the panel. Keyboard focus remains with the foreground app, which may receive the same key.
 
+## Shelf navigation and thumbnails
+
+Accumulate signed horizontal and vertical wheel deltas independently at 120 units per card. Positive horizontal input advances, positive vertical input retreats. The shared card zone includes gaps. Reset the remainder on leaving Shelf or entering QR. Page actions clamp by four and use the same offset as the scrollbar.
+
+The icon worker opens eligible PNG, JPEG, GIF, WebP and BMP paths with reparse following disabled on the final component. Check the handle for a regular file up to 25 MiB. WIC decodes frame zero under the existing dimension and pixel caps. Center-clip before scaling to 96 × 96 premultiplied BGRA. Use Shell file-type icons on failure.
+
 ## QR transfer lifetime
 
-An explicit QR action takes the ordered selection or every pinned path. Discover the outbound IPv4 address with a UDP route selection to a documentation address. No datagram is sent. Bind one ephemeral port and generate 16 bytes with BCryptGenRandom. The browser page is self-contained. The matrix uses byte mode, versions 2–6, M error correction, Reed–Solomon interleaving and eight mask candidates. These versions use dimensions for the version and duplicate the format field.
+Shelf snapshots selected paths or all references, then opens the default Wi-Fi session. Switching modes drops the old worker and rotates the token. Each session uses 16 bytes from BCryptGenRandom, a fixed-length comparison over every byte and a five-minute monotonic deadline. The byte-mode QR chooses versions 2–8 at level M, interleaves Reed–Solomon blocks and scores eight masks. Versions 7 and 8 duplicate the BCH version field. The maximum payload is 152 bytes.
 
-The five-minute URL has a fixed-length token compared across all bytes. Serve only the page, opaque download indices and the upload endpoint. Hold opened regular file handles for downloads. Cap headers at 16 KiB. Stream incoming multipart data with a bounded boundary buffer, 100 MiB per file and 64 files per request. Write a private partial file, publish with a collision-safe hard link on the local filesystem, then remove the partial name. A transfer event pins completed uploads and increments the count. The normal 64-entry Shelf limit applies. Stop, navigation, hiding and expiry release the listener. Shutdown interrupts an active socket before joining its thread. No listener or transfer worker is created at application startup.
+Wi-Fi binds an ephemeral port on the outbound IPv4 address selected by a UDP route to a documentation address. No datagram is sent. Internet binds only `127.0.0.1:0`. The worker checks Program Files, the per-user WinGet links directory and absolute drive paths on PATH. It never downloads the helper. A Rust Command describes `cloudflared.exe tunnel --url http://127.0.0.1:<port> --no-autoupdate`. CreateProcessW uses that program and fixed arguments with CREATE_NO_WINDOW. The startup attribute list restricts inherited handles and assigns the process to a kill-on-close job atomically. Job setup failure prevents startup.
+
+Drain stderr in bounded chunks without logging. Accept only an entire HTTPS origin with one lowercase DNS label under trycloudflare.com. Publish the URL after appending the private path. Wait up to 12 seconds for the origin. The worker waits on Stop, FD_ACCEPT, process exit, readiness and the nearest timeout. Stop, failure, navigation, hiding and expiry release the job, close the listener, interrupt active sockets and join workers. At most 12 clients run together. The session owns a bounded UI queue so switching mode discards stale clipboard events.
+
+| Route under `/t/<secret>` | Behavior |
+| --- | --- |
+| GET root | Embed escaped file metadata and the complete mobile client. Same-origin connections allow upload progress and text requests. Page locally in groups of eight. |
+| GET or HEAD `/d/<index>` | Reopen an existing regular-file handle with independent offsets. Force attachment regardless of extension. |
+| GET or HEAD `/p/<index>` | Allowlisted rasters, audio, video, sandboxed PDF or up to 256 KiB as plain text. No sniffing or caching. Support single closed, open and suffix byte ranges with 206 or 416. |
+| POST `/upload` | Stream multipart with 16 KiB header bounds, at most 64 files and 100 MiB each. Publish a complete temporary file with a unique hard link, then remove the partial name. Pin completed uploads up to Shelf capacity. |
+| POST `/text` | Require plain UTF-8 up to 16 KiB. Remove unsafe controls and send TextReceived to the active UI queue. Transfer CF_UNICODETEXT ownership only on success. Report copy status without displaying the text. |
 
 ## Sky data and offline calculations
 

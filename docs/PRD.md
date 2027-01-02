@@ -1,4 +1,4 @@
-# Kubost 1.4.0 product requirements · Phase 4
+# Kubost 1.5.0 product requirements · Phase 5
 
 ## Purpose
 
@@ -41,9 +41,13 @@ Attached is flush at y = 0. Floating starts 7 DIP down, has fully rounded ends a
 
 ## QR and Shelf motion
 
-Drag pulls the lower edge horizontally up to four units. A drop triggers a decaying 480 ms ripple and smiling Kubo. QR sharing stays open when the pointer leaves to allow scanning. Show the URL, a QR with a four-module quiet zone, mm:ss remaining, completed transfers and Stop. Only selected files or all files when none are selected are available. Share the list as it existed at activation. Do not expose filesystem paths. Incoming files use safe, unique names in the user’s Downloads\\Kubost directory and trigger the same feedback.
+Drag pulls the lower edge horizontally up to four units. A drop triggers a decaying 480 ms ripple and smiling Kubo. QR sharing stays open when the pointer leaves to allow scanning. Show the local address or tunnel domain, a QR with a four-module quiet zone, mm:ss remaining, completed transfers and Stop. Only selected files or all files when none are selected are available. Share the list as it existed at activation. Do not expose filesystem paths. Incoming files use safe, unique names in the user’s Downloads\\Kubost directory and trigger the same feedback.
 
 Only an explicit QR action opens a TCP listener. A new 128-bit secret gates all routes. Reject unknown URLs with 404. Stop or exit the view to close it. The hard lifetime is five minutes. Limit uploads to 100 MiB per file. Never open an incoming file automatically. Support smartphone browsers without external assets.
+
+- Wi-Fi is the initial mode. Internet requires a separately installed cloudflared helper and starts a Quick Tunnel to loopback only. Show connecting, installation advice or retry feedback inline. Switches close the previous session before starting a new one. Always show the selected scope. Never start a tunnel at launch.
+- Allow downloads of every format. Separate the preview target from Download. Support image zoom, seekable audio and video, sandboxed PDFs and 256 KiB plain-text previews. Show eight results at most, counted filters, page navigation and search above eight files.
+- Before upload show file count, names, thumbnails where applicable and total bytes. Limit requests to 64 files and show progress or failure without losing the current page. Accept links and notes up to 16 KiB. Strip unsafe controls, copy on the UI thread and show a 3.5-second confirmation only for a successful copy.
 
 ## Sky and prayer
 
@@ -57,7 +61,7 @@ The Horizon Power Edge is a Beveled Diving Ribbon. Its outer boundary follows th
 
 ## Expanded panel
 
-Shelf, Music and Live are always available. Weather and Prayer are independently optional. Use the left and right arrows or wheel to cycle in the displayed order, skipping disabled tabs and wrapping at either end. The wheel over a scrollable Shelf row retains file scrolling. The elongated dot marks the current page. The header places the clock, power ticks and settings beside the tab switcher. Shelf holds at most 64 distinct references, with wheel scrolling and four visible cards.
+Shelf, Music and Live are always available. Weather and Prayer are independently optional. Use the left and right arrows or wheel to cycle in the displayed order, skipping disabled tabs and wrapping at either end. The wheel over the Shelf row including gaps scrolls files. Horizontal touchpad deltas move the cards throughout expanded Shelf outside QR. With more than four references, show clamped page controls and a proportional track. Use cropped raster thumbnails when available. The elongated dot marks the current page. The header places the clock, power ticks and settings beside the tab switcher. Shelf holds at most 64 distinct references, with wheel scrolling and four visible cards.
 
 - Click a checkbox or Ctrl+click a card to toggle it. Show the selection count immediately. **Select all** includes offscreen items and changes to **Deselect** when all are checked.
 - A plain click opens an unselected path. A selected card stays selected on a plain click. Right-click reveals the file. Escape clears selection before dismissing the panel.
