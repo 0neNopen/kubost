@@ -398,115 +398,118 @@ pub fn prayer(c: &mut Canvas, f: &Frame) -> Result<()> {
         );
     };
     let city = f.sky.city.as_ref().map_or("", |c| c.name.as_str());
-    const BLUE: u32 = 0x4cc2ff;
-    c.text(
-        if p.tomorrow { "Next, tomorrow" } else { "Next" },
-        rect(39., 51., 162., 15.),
-        11,
-        true,
-        false,
-        SECONDARY,
+    let (x, y) = DIAL.center();
+    let field = c.path((38., 48.), true, |g| {
+        to(g, (449., 48.));
+        to(g, (449., 189.));
+        to(g, (38., 189.))
+    })?;
+    c.wash(
+        &field,
+        (x, y),
+        78.,
+        rgb(0x0f2952),
+        if f.glass { 0.94 } else { 0.78 },
     )?;
-    c.text(city, rect(39., 66., 155., 16.), 12, true, false, BLUE)?;
-    c.text(NAMES[p.next], PRAYER_NAME, 26, true, false, WHITE)?;
+    let point = |t: f32, r: f32| (x + r * (t * TAU).sin(), y - r * (t * TAU).cos());
+    let ring = |radius| rect(x - radius, y - radius, 2. * radius, 2. * radius);
+    c.outline(ring(ORBIT), ORBIT, rgb(0x93c5fd), 0.14, c.px.max(0.75));
+    for i in 0..24 {
+        let hour = i as f32 / 24.;
+        let major = i % 6 == 0;
+        c.line(
+            point(hour, 56.5),
+            point(hour, if major { 60. } else { 58.5 }),
+            if major { 1.2 } else { 0.8 },
+            rgb(0x93c5fd),
+            if major { 0.85 } else { 0.42 },
+        );
+    }
+    let progress = f.orb.clamp(0., 1.);
+    // Parameterize by angle so the three stops follow the arc even past 180°.
+    let divisions = (progress * 144.).ceil() as usize;
+    for i in 0..divisions {
+        let u = i as f32 / divisions as f32;
+        let v = (i + 1) as f32 / divisions as f32;
+        let (a, b, t) = if u < 0.62 {
+            (rgb(0x2563eb), rgb(0x38bdf8), u / 0.62)
+        } else {
+            (rgb(0x38bdf8), rgb(0xbae6fd), (u - 0.62) / 0.38)
+        };
+        let ink = std::array::from_fn(|j| a[j] + (b[j] - a[j]) * t);
+        c.line(
+            point(progress * u, ORBIT),
+            point(progress * v, ORBIT),
+            2.25,
+            ink,
+            1.,
+        );
+    }
+    let (ox, oy) = point(progress, ORBIT);
+    c.wash(&field, (ox, oy), 11., rgb(0x239bff), 0.87)?;
+    dot(c, ox, oy, 4., 0x38bdf8, 0.92);
+    dot(c, ox, oy, 2.8, 0xf0f9ff, 1.);
     c.text(
-        &hhmm(p.time),
-        rect(39., 125., 57., 26.),
-        17,
+        if p.tomorrow { "TOMORROW" } else { "NEXT" },
+        DIAL_LABEL,
+        9,
         true,
-        false,
-        WHITE,
+        true,
+        0x93c5fd,
     )?;
+    c.text(NAMES[p.next], DIAL_NAME, 19, true, true, 0xffffff)?;
+    c.text(&hhmm(p.time), DIAL_TIME, 13, true, true, 0x7dd3fc)?;
     c.text(
         &countdown(p.remaining),
-        rect(97., 126., 101., 26.),
-        12,
-        true,
+        DIAL_COUNTDOWN,
+        10,
         false,
-        BLUE,
-    )?;
-    c.fill(PRAYER_PROGRESS, 1.5, rgb(WHITE), 0.13);
-    if p.progress > 0. {
-        c.fill(
-            Rect {
-                w: PRAYER_PROGRESS.w * p.progress,
-                ..PRAYER_PROGRESS
-            },
-            1.5,
-            rgb(BLUE),
-            1.,
-        )
-    }
-    c.line((201., 55.), (201., 180.), c.px, rgb(WHITE), 0.09);
-    let point = |t: f32| (235.5 + t * 192., 127. - 50. * (t * PI).sin());
-    let path = |fill: bool| {
-        c.path(point(0.), fill, |sink| {
-            for i in 1..=96 {
-                to(sink, point(i as f32 / 96.))
-            }
-            if fill {
-                to(sink, (427.5, 143.));
-                to(sink, (235.5, 143.))
-            }
-        })
-    };
-    c.linear(
-        &path(true)?,
-        (0., 77.),
-        (0., 143.),
-        &[
-            (0., rgb(0x3584ff), 0.36),
-            (0.65, rgb(0x436fe1), 0.12),
-            (1., rgb(0x4264ba), 0.),
-        ],
-        false,
-    )?;
-    c.linear(
-        &path(false)?,
-        point(0.),
-        point(1.),
-        &[
-            (0., rgb(0x38bdf8), 1.),
-            (0.5, rgb(0x3b82f6), 1.),
-            (1., rgb(0x818cf8), 1.),
-        ],
         true,
+        0xc5d7ed,
     )?;
+    c.text(city, DIAL_CITY, 11, true, true, 0x93c5fd)?;
+    c.fill(DIAL_DIVIDER, 0.5, rgb(0x93c5fd), 0.13);
     for (i, name) in NAMES.iter().enumerate() {
-        let (x, y) = point(i as f32 / 4.);
-        let r = milestone(i);
-        let active = i == p.next && !p.tomorrow;
-        dot(c, x, y, 3.8, 0x151b2a, 1.);
-        dot(c, x, y, 2.4, if active { 0xffd986 } else { 0xbce1ff }, 1.);
-        c.text(
-            name,
-            Rect { h: 17., ..r },
-            11,
-            true,
-            true,
-            if active { BLUE } else { WHITE },
-        )?;
-        c.text(
-            &hhmm(p.today[i]),
-            Rect {
-                y: r.y + 17.,
-                h: 17.,
-                ..r
-            },
-            11,
-            false,
-            true,
-            if active { WHITE } else { SECONDARY },
-        )?;
+        let row = schedule_row(i);
+        let [marker, label, time] = schedule_fields(i);
+        let (dx, dy) = marker.center();
+        let active = i == p.next;
+        let passed = !active && (p.tomorrow || i < p.next);
+        let mut stamp = p.today[i];
+        let (ink, time_ink) = if active {
+            // After Isya the first row follows tomorrow's actual dawn.
+            stamp = p.time;
+            let radius = row.h * 0.5;
+            let edge = row.x + row.w;
+            let capsule = c.path((row.x + radius, row.y), true, |g| {
+                to(g, (row.x + radius, row.y));
+                lower_arc(g, (row.x, row.y + radius), radius);
+                lower_arc(g, (row.x + radius, row.y + row.h), radius);
+                to(g, (edge - radius, row.y + row.h));
+                lower_arc(g, (edge, row.y + radius), radius);
+                lower_arc(g, (edge - radius, row.y), radius);
+            })?;
+            c.linear(
+                &capsule,
+                (row.x, dy),
+                (edge, dy),
+                &[(0., rgb(0x1e3a8a), 0.45), (1., rgb(0x0284c7), 0.30)],
+                false,
+            )?;
+            c.outline(row, radius, rgb(0x38bdf8), 0.55, c.px);
+            c.wash(&capsule, (dx, dy), 10., rgb(0x38bdf8), 0.7)?;
+            dot(c, dx, dy, 2.8, 0x82ebff, 1.);
+            (0xffffff, 0xbae6fd)
+        } else if passed {
+            dot(c, dx, dy, 2.25, 0x5b7394, 1.);
+            let slate = if f.glass { 0xb1c6db } else { 0x8196b1 };
+            (slate, slate)
+        } else {
+            c.outline(marker.inset(2.25), 2.75, rgb(0x77b8f9), 0.8, 1.);
+            (0xe0e9f6, 0xd5e7fb)
+        };
+        c.text(name, label, 13, active, false, ink)?;
+        c.text(&hhmm(stamp), time, 13, active, true, time_ink)?;
     }
-    let (x, y) = point(f.orb);
-    let halo = c.path((x - 23., y - 23.), true, |g| {
-        to(g, (x + 23., y - 23.));
-        to(g, (x + 23., y + 23.));
-        to(g, (x - 23., y + 23.))
-    })?;
-    c.wash(&halo, (x, y), 21., rgb(0xffba55), 0.66)?;
-    dot(c, x, y, 6.2, 0xffcf79, 1.);
-    dot(c, x, y, 4.8, 0xfff1ca, 1.);
     Ok(())
 }

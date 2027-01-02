@@ -104,7 +104,6 @@ pub struct Window {
     icons: Vec<HICON>,
     probe: bool,
     last: Option<(i32, i32, i32, i32, i32)>,
-    blur: bool,
 }
 pub fn dpi() -> f32 {
     unsafe { GetDpiForSystem() as f32 / 96. }
@@ -198,7 +197,6 @@ impl Window {
                 icons: Vec::new(),
                 probe,
                 last: None,
-                blur: false,
             };
             if !overlay {
                 let dark = 1i32;
@@ -255,10 +253,6 @@ impl Window {
         } else {
             (f.h * scale).ceil() as i32
         };
-        if !self.probe && self.blur != f.glass {
-            self.blur = f.glass;
-            native_glass(self.hwnd, f.glass)
-        }
         let dy = ((f.top - f.slide * (f.h + f.top)) * scale).round() as i32;
         let shape = (f.floating * 64.) as i32;
         let lean = (f.lean * scale).round() as i32;
@@ -354,50 +348,6 @@ pub fn schedule(hwnd: HWND, now: u64, deadline: u64) {
     }
 }
 
-// Resolve the optional composition policy at runtime. The D2D veil remains
-// independently legible if this API or the compositor effect is unavailable.
-fn native_glass(hwnd: HWND, on: bool) {
-    #[repr(C)]
-    struct Policy {
-        state: u32,
-        flags: u32,
-        gradient: u32,
-        animation: u32,
-    }
-    #[repr(C)]
-    struct Attribute {
-        kind: u32,
-        data: *mut Policy,
-        len: usize,
-    }
-    unsafe {
-        let Ok(module) = GetModuleHandleW(w!("user32.dll")) else {
-            return;
-        };
-        let Some(proc) = windows::Win32::System::LibraryLoader::GetProcAddress(
-            module,
-            windows::core::s!("SetWindowCompositionAttribute"),
-        ) else {
-            return;
-        };
-        let set: unsafe extern "system" fn(HWND, *const Attribute) -> i32 =
-            std::mem::transmute(proc);
-        let mut policy = Policy {
-            // ACCENT_ENABLE_ACRYLICBLURBEHIND (4) with minimal alpha (0x01) lets
-            // Windows 11 supply live Gaussian blur while Direct2D controls the tint.
-            state: if on { 4 } else { 0 },
-            flags: if on { 2 } else { 0 },
-            gradient: if on { 0x0114_0c08 } else { 0 },
-            animation: 0,
-        };
-        let attr = Attribute {
-            kind: 19,
-            data: &mut policy,
-            len: size_of::<Policy>(),
-        };
-        set(hwnd, &attr);
-    }
-}
 fn outline(f: &crate::core::state::Frame, scale: f32, w: i32, h: i32, dy: i32) -> Vec<POINT> {
     let left = (WIDTH * scale - w as f32) * 0.5;
     let right = left + w as f32;

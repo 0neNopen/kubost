@@ -1,3 +1,5 @@
+mod external;
+pub use external::parse_external_media_title;
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -142,14 +144,18 @@ where
 
 struct ManagerSubscription {
     manager: GlobalSystemMediaTransportControlsSessionManager,
-    session_changed_token: i64,
+    session_changed_token: Option<i64>,
+    list_token: Option<i64>,
 }
 
 impl Drop for ManagerSubscription {
     fn drop(&mut self) {
-        let _ = self
-            .manager
-            .RemoveCurrentSessionChanged(self.session_changed_token);
+        if let Some(t) = self.session_changed_token {
+            let _ = self.manager.RemoveCurrentSessionChanged(t);
+        }
+        if let Some(t) = self.list_token {
+            let _ = self.manager.RemoveSessionsChanged(t);
+        }
     }
 }
 
@@ -172,6 +178,10 @@ impl Drop for SessionSubscription {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WorkerMsg {
+    Endpoint,
+    AudioSessions,
+    AudioState,
+    Deadline,
     RefreshSession,
     RefreshProperties,
     RefreshPlayback,
@@ -437,7 +447,7 @@ fn subscribe_session(
         GlobalSystemMediaTransportControlsSession,
         PlaybackInfoChangedEventArgs,
     >::new(move |_sender, _args| {
-        send_worker_msg(&playback_tx, WorkerMsg::RefreshPlayback);
+        send_worker_msg(&playback_tx, WorkerMsg::RefreshSession);
         Ok(())
     });
     match session.PlaybackInfoChanged(&playback_handler) {
@@ -462,8 +472,23 @@ fn subscribe_session(
     }
 }
 
+struct PlaybackWatch(GlobalSystemMediaTransportControlsSession, i64);
+impl Drop for PlaybackWatch {
+    fn drop(&mut self) {
+        let _ = self.0.RemovePlaybackInfoChanged(self.1);
+    }
+}
+// Current is first when available. With no playback retain the paused card.
+fn preferred(playing: &[bool]) -> Option<usize> {
+    playing
+        .iter()
+        .position(|v| *v)
+        .or_else(|| (!playing.is_empty()).then_some(0))
+}
 struct MediaRuntime {
-    manager: GlobalSystemMediaTransportControlsSessionManager,
+    manager: Option<GlobalSystemMediaTransportControlsSessionManager>,
+    others: Vec<PlaybackWatch>,
+    audio: Option<external::Monitor>,
     session_sub: Option<SessionSubscription>,
     thumb_cache: TrackThumbnailCache,
     last_state: MediaState,
@@ -471,9 +496,11 @@ struct MediaRuntime {
 }
 
 impl MediaRuntime {
-    fn new(manager: GlobalSystemMediaTransportControlsSessionManager, hwnd: HWND) -> Self {
+    fn new(manager: Option<GlobalSystemMediaTransportControlsSessionManager>, hwnd: HWND) -> Self {
         Self {
             manager,
+            others: vec![],
+            audio: None,
             session_sub: None,
             thumb_cache: TrackThumbnailCache::default(),
             last_state: MediaState::default(),
@@ -495,38 +522,79 @@ impl MediaRuntime {
         stop: &AtomicBool,
         tx: &Sender<AppEvent>,
     ) -> bool {
-        let next_session = self.manager.GetCurrentSession().ok();
-        match (&self.session_sub, &next_session) {
-            (Some(existing), Some(next)) if existing.session == *next => {
-                return self.refresh_properties(stop, tx);
+        let mut sessions = Vec::new();
+        if let Some(manager) = &self.manager {
+            if let Ok(s) = manager.GetCurrentSession() {
+                sessions.push(s)
             }
-            (None, None) => {
-                return self.emit_if_changed(tx, MediaState::default());
+            if let Ok(view) = manager.GetSessions() {
+                for i in 0..view.Size().unwrap_or(0) {
+                    if let Ok(session) = view.GetAt(i) {
+                        if !sessions.contains(&session) {
+                            sessions.push(session)
+                        }
+                    }
+                }
             }
+        }
+        let playing: Vec<_> = sessions.iter().map(read_is_playing).collect();
+        let index = preferred(&playing);
+        let active = index.is_some_and(|i| playing[i]);
+        let chosen = index.map(|i| sessions.remove(i));
+        // A non-current paused session may start without CurrentSessionChanged.
+        self.others.retain(|w| sessions.contains(&w.0));
+        for session in sessions {
+            if self.others.iter().any(|w| w.0 == session) {
+                continue;
+            }
+            let channel = tx_cmd.clone();
+            if let Ok(token) = session.PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| {
+                send_worker_msg(&channel, WorkerMsg::RefreshSession);
+                Ok(())
+            })) {
+                self.others.push(PlaybackWatch(session, token));
+            }
+        }
+        if chosen.as_ref() != self.session_sub.as_ref().map(|sub| &sub.session) {
+            self.session_sub = None;
+            self.thumb_cache.clear_session();
+            self.session_sub = chosen.and_then(|session| subscribe_session(session, tx_cmd).ok());
+        }
+        if active {
+            self.audio = None;
+        } else {
+            if self.audio.is_none() {
+                self.audio = external::Monitor::new(tx_cmd).ok()
+            }
+            if let Some(state) = self.audio.as_mut().and_then(|m| m.sample()) {
+                return self.publish_external(tx, state);
+            }
+        }
+        self.refresh_properties(stop, tx)
+    }
+    fn publish_external(&mut self, tx: &Sender<AppEvent>, state: MediaState) -> bool {
+        if !self.last_state.external {
+            self.thumb_cache.clear_session()
+        }
+        self.emit_if_changed(tx, state)
+    }
+    fn audio_event(&mut self, msg: WorkerMsg, stop: &AtomicBool, tx: &Sender<AppEvent>) -> bool {
+        let Some(m) = &mut self.audio else {
+            return true;
+        };
+        match msg {
+            WorkerMsg::Endpoint => m.connect(),
+            WorkerMsg::AudioSessions => m.reload(),
             _ => {}
         }
-
-        // Unregister old session handlers before subscribing to the new session.
-        self.session_sub = None;
-        self.thumb_cache.clear_session();
-        // Keep the old state until the empty/new state has actually been sent.
-
-        let Some(session) = next_session else {
-            return self.emit_if_changed(tx, MediaState::default());
-        };
-
-        match subscribe_session(session, tx_cmd) {
-            Ok(sub) => {
-                self.session_sub = Some(sub);
-                self.refresh_properties(stop, tx)
-            }
-            Err(err) => {
-                tracing::debug!(?err, "failed to subscribe to SMTC session events");
-                self.emit_if_changed(tx, MediaState::default())
-            }
+        if let Some(state) = m.sample() {
+            self.publish_external(tx, state)
+        } else if self.last_state.external {
+            self.refresh_properties(stop, tx)
+        } else {
+            true
         }
     }
-
     fn refresh_properties(&mut self, stop: &AtomicBool, tx: &Sender<AppEvent>) -> bool {
         if stop.load(Ordering::Acquire) {
             return false;
@@ -596,6 +664,7 @@ impl MediaRuntime {
 
         let changed = self.thumb_cache.begin(&identity, Instant::now());
         let mut next = MediaState {
+            external: false,
             title: clean(&title),
             artist: clean(&artist),
             timeline: timeline(&session),
@@ -696,7 +765,7 @@ fn run_worker_loop_with_handler<F>(
         let msg = if let Some(deadline) = timeout {
             match rx_cmd.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
                 Ok(m) => m,
-                Err(mpsc::RecvTimeoutError::Timeout) => WorkerMsg::RefreshProperties,
+                Err(mpsc::RecvTimeoutError::Timeout) => WorkerMsg::Deadline,
                 Err(_) => return,
             }
         } else if let Ok(msg) = rx_cmd.recv() {
@@ -732,87 +801,108 @@ fn run_media_thread(
         }
     };
 
-    let manager_op = match GlobalSystemMediaTransportControlsSessionManager::RequestAsync() {
-        Ok(op) => op,
-        Err(err) => {
-            tracing::warn!(?err, "failed to request SMTC session manager");
-            return;
-        }
-    };
-    let Some(manager) = wait_async_op(&manager_op, &stop, ASYNC_OP_TIMEOUT) else {
-        if !stop.load(Ordering::Acquire) {
-            tracing::warn!("timed out or failed acquiring SMTC session manager");
-        }
-        return;
-    };
+    let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
+        .ok()
+        .and_then(|op| wait_async_op(&op, &stop, ASYNC_OP_TIMEOUT));
     if stop.load(Ordering::Acquire) {
         return;
     }
-
-    let session_tx = Arc::clone(&tx_cmd);
-    let session_handler = TypedEventHandler::<
-        GlobalSystemMediaTransportControlsSessionManager,
-        CurrentSessionChangedEventArgs,
-    >::new(move |_sender, _args| {
-        send_worker_msg(&session_tx, WorkerMsg::RefreshSession);
-        Ok(())
+    let _manager_sub = manager.as_ref().map(|manager| {
+        let current = tx_cmd.clone();
+        let list = tx_cmd.clone();
+        ManagerSubscription {
+            manager: manager.clone(),
+            session_changed_token: manager
+                .CurrentSessionChanged(&TypedEventHandler::<
+                    GlobalSystemMediaTransportControlsSessionManager,
+                    CurrentSessionChangedEventArgs,
+                >::new(move |_, _| {
+                    send_worker_msg(&current, WorkerMsg::RefreshSession);
+                    Ok(())
+                }))
+                .ok(),
+            list_token: manager
+                .SessionsChanged(&TypedEventHandler::new(move |_, _| {
+                    send_worker_msg(&list, WorkerMsg::RefreshSession);
+                    Ok(())
+                }))
+                .ok(),
+        }
     });
-    let session_changed_token = match manager.CurrentSessionChanged(&session_handler) {
-        Ok(token) => token,
-        Err(err) => {
-            tracing::warn!(?err, "failed to subscribe to CurrentSessionChanged");
-            return;
-        }
-    };
-    let _manager_sub = ManagerSubscription {
-        manager: manager.clone(),
-        session_changed_token,
-    };
-
     let mut runtime = MediaRuntime::new(manager, hwnd);
-    if !runtime.refresh_session(&tx_cmd, &stop, &tx) {
-        return;
-    }
-
+    // Start through the same loop so even the very first deadline is armed.
+    send_worker_msg(&tx_cmd, WorkerMsg::RefreshSession);
     run_worker_loop_with_handler(rx_cmd, stop, tx, |msg, stop, tx| {
-        if matches!(
-            msg,
-            WorkerMsg::RefreshProperties | WorkerMsg::RefreshSession
-        ) {
-            while runtime
-                .thumb_cache
-                .retries
-                .front()
-                .is_some_and(|&d| d <= Instant::now())
-            {
-                runtime.thumb_cache.retries.pop_front();
-            }
+        let now = Instant::now();
+        let mut retry = false;
+        while runtime
+            .thumb_cache
+            .retries
+            .front()
+            .is_some_and(|&at| at <= now)
+        {
+            runtime.thumb_cache.retries.pop_front();
+            retry = true;
         }
-        let cont = match msg {
+        let external = runtime.last_state.external;
+        let mut cont = match msg {
             WorkerMsg::RefreshSession => runtime.refresh_session(&tx_cmd, stop, tx),
-            WorkerMsg::RefreshProperties => runtime.refresh_properties(stop, tx),
-            WorkerMsg::RefreshPlayback => runtime.refresh_playback(stop, tx),
-            WorkerMsg::Sleep(cmd) => {
-                if runtime
-                    .session_sub
-                    .as_ref()
-                    .is_some_and(|s| read_is_playing(&s.session))
+            WorkerMsg::RefreshProperties if !external => runtime.refresh_properties(stop, tx),
+            WorkerMsg::RefreshPlayback if !external => runtime.refresh_playback(stop, tx),
+            WorkerMsg::Endpoint | WorkerMsg::AudioSessions | WorkerMsg::AudioState => {
+                runtime.audio_event(msg, stop, tx)
+            }
+            WorkerMsg::Command(cmd) | WorkerMsg::Sleep(cmd) => {
+                let sleep = matches!(msg, WorkerMsg::Sleep(_));
+                if external {
+                    if let Some(m) = &runtime.audio {
+                        m.command(cmd, sleep)
+                    }
+                } else if !sleep
+                    || runtime
+                        .session_sub
+                        .as_ref()
+                        .is_some_and(|s| read_is_playing(&s.session))
                 {
-                    runtime.send_command(cmd);
+                    runtime.send_command(cmd)
                 }
                 true
             }
-            WorkerMsg::Command(cmd) => {
-                runtime.send_command(cmd);
-                true
-            }
             WorkerMsg::Shutdown => false,
+            _ => true,
         };
-        (cont, runtime.thumb_cache.retries.front().copied())
+        if cont
+            && runtime
+                .audio
+                .as_ref()
+                .and_then(|m| m.next)
+                .is_some_and(|at| at <= Instant::now())
+        {
+            cont = runtime.audio_event(WorkerMsg::Deadline, stop, tx)
+        }
+        if cont
+            && retry
+            && !runtime.last_state.external
+            && !matches!(
+                msg,
+                WorkerMsg::RefreshProperties | WorkerMsg::RefreshSession
+            )
+        {
+            cont = runtime.refresh_properties(stop, tx);
+        }
+        let next = runtime
+            .thumb_cache
+            .retries
+            .front()
+            .copied()
+            .into_iter()
+            .chain(runtime.audio.as_ref().and_then(|m| m.next))
+            .min();
+        (cont, next)
     });
 }
 
-/// Background MTA WinRT worker monitoring Windows SMTC media sessions, decoding
+/// Background MTA WinRT worker monitoring SMTC and WASAPI sessions, decoding
 /// album-art thumbnails to premultiplied BGRA8, and dispatching playback commands.
 pub struct MediaWorker {
     tx_cmd: Option<Arc<Mutex<Sender<WorkerMsg>>>>,
@@ -821,7 +911,7 @@ pub struct MediaWorker {
 }
 
 impl MediaWorker {
-    /// Spawns the background SMTC listener thread. Dropping the returned handle
+    /// Spawns the background media listener thread. Dropping the returned handle
     /// signals shutdown, unregisters WinRT event tokens, and joins the thread.
     pub fn spawn(hwnd: HWND, tx: Sender<AppEvent>) -> Self {
         let (raw_tx_cmd, rx_cmd) = mpsc::channel::<WorkerMsg>();
@@ -861,7 +951,7 @@ impl MediaWorker {
             send_worker_msg(tx_cmd, WorkerMsg::Sleep(cmd));
         }
     }
-    /// Dispatches a playback control command to the active SMTC session, if any.
+    /// Dispatches a playback control command to the selected player, if any.
     pub fn send_command(&self, cmd: MediaCommand) {
         if let Some(tx_cmd) = &self.tx_cmd {
             send_worker_msg(tx_cmd, WorkerMsg::Command(cmd));
@@ -995,6 +1085,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn current_then_other_playing_then_paused_then_absent() {
+        assert_eq!(preferred(&[true, true]), Some(0));
+        assert_eq!(preferred(&[false, false, true]), Some(2));
+        assert_eq!(preferred(&[false, true]), Some(1));
+        assert_eq!(preferred(&[false, false]), Some(0));
+        assert_eq!(preferred(&[]), None);
+    }
+    #[test]
     fn compute_thumbnail_dimensions_scales_and_bounds_aspect_ratio() {
         assert_eq!(compute_thumbnail_dimensions(0, 100, 128), None);
         assert_eq!(compute_thumbnail_dimensions(100, 0, 128), None);
@@ -1121,7 +1219,11 @@ mod tests {
         run_worker_loop_with_handler(rx_cmd, loop_stop, tx_evt, |msg, _stop, tx| {
             (
                 match msg {
-                    WorkerMsg::RefreshSession
+                    WorkerMsg::Endpoint
+                    | WorkerMsg::AudioSessions
+                    | WorkerMsg::AudioState
+                    | WorkerMsg::Deadline
+                    | WorkerMsg::RefreshSession
                     | WorkerMsg::RefreshProperties
                     | WorkerMsg::RefreshPlayback => {
                         refreshes += 1;

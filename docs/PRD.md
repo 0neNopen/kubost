@@ -1,4 +1,4 @@
-# Kubost 1.3.0 product requirements · Phase 3B
+# Kubost 1.4.0 product requirements · Phase 4
 
 ## Purpose
 
@@ -29,7 +29,7 @@ When the user is still during compact playback, show headphones with a gentle sw
 
 ## Music, lyrics and privacy
 
-Keep the 208 DIP compact music pill while active. With a current timed line, grow to 356 DIP, keep a small clock on the right and animate each text change over 220 ms. Grow expanded Music from 206 to 224 DIP for the current and next lines. Respect seeks and pauses. A missing timeline or missing timed text leaves the standard layout intact.
+Keep the 208 DIP compact music pill while active. With a current timed line, grow to 356 DIP, keep a small clock on the right and animate each text change over 220 ms. Grow expanded Music from 206 to 224 DIP for the current and next lines. Respect seeks and pauses. Without timed text use the standard layout. For title-derived playback, estimate lyric position from the first audible sample and freeze it on pause. Never show a simulated seek position.
 
 Revalidate each Windows thumbnail by content. Suppress exact carryover, check again at 500 and 1500 ms, and filter transparent logos and matching Shell icons. Prefer valid local art over any downloaded result. Display a note when no suitable image is available.
 
@@ -37,7 +37,7 @@ The two lookups are independent and use native WinHTTP. Lyrics are opt-in. Onlin
 
 ## Shape and material
 
-Attached is flush at y = 0. Floating starts 7 DIP down, has fully rounded ends and a light contact shadow. Both support opaque Obsidian by default and translucent Liquid Glass with a pointer reflection and optional compositor blur. Never sample the desktop. On maximization, Floating changes to a 10 DIP capsule at y = 4. Keep the gap and pixels below the sliver outside the input region.
+Attached is flush at y = 0. Floating starts 7 DIP down, has fully rounded ends and a light contact shadow. Both support opaque Obsidian by default and translucent Liquid Glass with a pointer reflection and a clipped compositor backdrop. Both glass sprites follow the current animated silhouette, including lean and vertical translation. No tint, rim or blur may escape the outline. Preserve the native Control Panel and a translucent fallback when effects are unavailable. Never sample the desktop. On maximization, Floating changes to a 10 DIP capsule at y = 4. Keep the gap and pixels below the sliver outside the input region.
 
 ## QR and Shelf motion
 
@@ -49,7 +49,7 @@ Only an explicit QR action opens a TCP listener. A new 128-bit secret gates all 
 
 Automatic IP lookup can use GeoJS and ipwho.is at six-hour intervals or explicit refresh. Offer fourteen built-in cities and an explicit Open-Meteo search in Manual mode. Use Open-Meteo forecasts for the selected coordinates at 30-minute intervals. Show Celsius temperature, condition, location, apparent temperature and daily range. Use day, night, cloud, fog, precipitation and thunderstorm scenes. Disable ambient compact effects while hidden or maximized.
 
-Compute Subuh, Dzuhur, Ashar, Maghrib and Isya locally. Kemenag RI uses 20° and 18° twilight angles, a single-shadow Ashar and two minutes of precaution after rounding up. Use 18° and 17° for MWL or 15° and 15° for ISNA. Show the next name, time, city, countdown and progress. After Isya use tomorrow’s Subuh. Five labeled milestones follow the sky arch. The optional lead time is 0, 5, 10 or 15 minutes. At arrival display the name and time for 15 seconds in the normal compact view. Keep the sliver free of text.
+Compute Subuh, Dzuhur, Ashar, Maghrib and Isya locally. Kemenag RI uses 20° and 18° twilight angles, a single-shadow Ashar and two minutes of precaution after rounding up. Use 18° and 17° for MWL or 15° and 15° for ISNA. Show the next name, time, city, countdown and progress. After Isya use tomorrow’s Subuh. The Midnight Astrolabe shows the fraction of the interval completed clockwise from the 12 o’clock mark. Use one ice-blue tip and five aligned schedule rows that distinguish passed, next and future prayers. Keep the city outside the ring and clear of the page dots. The optional lead time is 0, 5, 10 or 15 minutes. At arrival display the name and time for 15 seconds in the normal compact view. Keep the sliver free of text.
 
 ## Charge feedback
 
@@ -64,7 +64,7 @@ Shelf, Music and Live are always available. Weather and Prayer are independently
 - Moving more than five physical pixels starts one outbound copy/link drag. A selected card offers every selected path in shelf order. An unselected card offers only itself. The receiver decides how to use the paths.
 - **Remove** applies to the selection. With no selection, **Clear all** applies to the list. Both require a second click within three seconds for multiple entries. The × removes only its card. Removing a reference never deletes the source file.
 
-Music uses the current Windows system media session. It can display a paused session in the expanded view. Missing art gets a vector note. Missing timelines omit the progress strip. Show “Nothing playing” when the session disappears. A source application identifier must never substitute for track metadata.
+Prefer the current playing Windows media session, then another playing session. With no playing session, accept an audible default-output WASAPI session with a plausible music title in a visible player window. Ignore system audio, the app itself, browsers, communication tools, editors and fullscreen games. Reject bare app names. Check eligible active streams once a second with a two-second silence hold. Use player-directed previous, toggle and next commands without changing focus. Only title-derived metadata can retry a confirmed lookup miss in the opposite order. Music can display a paused session in the expanded view. Missing art gets a vector note. Missing timelines omit the progress strip. Show “Nothing playing” when the session disappears. A source application identifier must never substitute for track metadata.
 
 ## Live · Phase 3B
 

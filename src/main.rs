@@ -251,6 +251,7 @@ impl App {
                 self.enrichment.sync(&m, &self.r.state.config);
                 self.native = m.clone();
                 if m.thumbnail_key.is_none()
+                    && self.r.media.external == m.external
                     && (&self.r.media.title, &self.r.media.artist) == (&m.title, &m.artist)
                     && self
                         .r

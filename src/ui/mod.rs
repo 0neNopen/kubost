@@ -1,3 +1,4 @@
+mod glass_effect;
 mod kinetic;
 pub mod layout;
 pub mod notch;

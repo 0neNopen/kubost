@@ -1,8 +1,10 @@
 <p align="center"><img src="assets/kubost-logo.svg" width="92" alt="Kubost"></p>
 
-# Kubost 1.3.0
+# Kubost 1.4.0
 
 Kubost lives at the top of your primary Windows 11 display. Choose an attached notch or floating island in Sculpted Obsidian or Clear Liquid Glass. Check the time and battery while working, hover to reach your files and music, or let it shrink out of the way of maximized tabs.
+
+**Clear Liquid Glass** follows the outline of the island, notch or sliver as it moves. The GPU clips the backdrop to the same shape as the frosted rim. Windows controls which pixels are available to the backdrop. A translucent tint remains when the effect is unavailable. Kubost never takes a screenshot.
 
 **Stealth Bezel Sliver** reduces the notch to an 11 DIP lip above maximized apps. The floating option uses a 10 DIP capsule with a 4 DIP gap. The battery ribbon stays visible. Three tiny pulses indicate playback. Click or hover on the lip to expand it. Drag a file there to open Shelf immediately. Fullscreen apps can still hide the notch completely.
 
@@ -21,7 +23,7 @@ Hover for 120 ms by default or click to open the panel. Moving away closes it ex
 | Click a checkbox or Ctrl+click | Toggle a card. **Select all** includes cards outside the visible row. **Deselect** or Escape clears the selection. |
 | Drag a selected card | Offer all selected files to another app in a single OLE drag. Dragging an unselected card offers just that file. |
 | Click ×, Remove or Clear all | Forget one reference, the selection or the entire shelf. Confirm within three seconds for multiple entries. Source files stay in place. |
-| Open Music | View the current Windows media session and use previous, play/pause and next. Artwork, seeking information and available commands depend on the player. |
+| Open Music | View the selected player and use previous, play/pause and next. Artwork, seeking information and available commands depend on the player. |
 | Click QR in Shelf | Share the selection or all pinned files for five minutes. The phone can also send files back. |
 | Use the arrows or wheel | Cycle through enabled tabs. Over a scrollable file row the wheel scrolls cards. |
 | Open Weather or Prayer | Check current conditions or your next prayer and the five daily times. |
@@ -43,7 +45,7 @@ Hover for 120 ms by default or click to open the panel. Moving away closes it ex
 
 ## Live
 
-Choose **Live** after Prayer. Pick **15m**, **25m** or **45m**, fine-tune with **−5** or **+5**, then press **Start**. Pause and resume at any time. Reset restores the selected duration. Turn on **Sleep music** to request a pause at the end if the current Windows media session is playing. The cyan ribbon counts down, then briefly shimmers green. The timer runs in this session and continues while the notch is hidden.
+Choose **Live** after Prayer. Pick **15m**, **25m** or **45m**, fine-tune with **−5** or **+5**, then press **Start**. Pause and resume at any time. Reset restores the selected duration. Turn on **Sleep music** to request a pause at the end if the selected player is playing. The cyan ribbon counts down, then briefly shimmers green. The timer runs in this session and continues while the notch is hidden.
 
 A removable volume appears for 4.5 seconds with **Eject**. Hover to keep the button visible. Mounted removable drives also appear under **Activity**. If you see “Drive busy”, close open files and retry. Caps Lock changes appear for 1.8 seconds. A Bluetooth connection shows the battery for 3.5 seconds if the driver provides a valid reading. Opening Live also refreshes connected battery levels.
 
@@ -83,13 +85,19 @@ The QR link contains a secret. Anyone with the link and network access can trans
 
 Weather starts on. Open-Meteo receives coordinates and supplies Celsius readings, daily highs and lows, and sky conditions. A location normally refreshes every 30 minutes. The last available result may appear while offline. Kubost stores `location.json` and `weather.json` beside the config. The Weather effects switch controls occasional atmospheric motion and Kubo’s weather accessories.
 
+The **Midnight Astrolabe** in Prayer shows the time left until the next prayer. The blue ring fills clockwise between prayers. The illuminated row marks the next one. After Isya, the dial and first row show tomorrow’s Subuh.
+
 Prayer times start on. The five times are calculated locally from the date and selected coordinates. Kemenag RI uses 20° and 18° twilight angles, a one-shadow Ashar and a two-minute buffer. MWL and ISNA are available. These are calculated estimates. Check local guidance where official times differ. The ribbon can remind you 5, 10 or 15 minutes ahead, or you can turn the advance glow off. A compact announcement lasts 15 seconds.
 
 For local-only use choose a built-in manual city, switch weather and both online music lookups off, and skip city search and QR sharing.
 
 ## Music and privacy
 
-Local playback controls use Windows media sessions. Kubost rechecks thumbnail bytes when metadata changes, retries stale art twice and filters app icons. A music note stands in for missing or rejected art.
+Kubost prefers a playing Windows media session, even when the current session is paused. If none is playing, it can recognize an audible desktop player on the default audio output from a track and artist in the player’s visible window title. It reads peak levels without recording audio. A two-second hold smooths short silences. Unrecognized captions, muted streams, system sounds and many non-music apps are ignored.
+
+For players identified by title, controls depend on the window accepting media commands. Lyrics start at first detection and can drift after a seek or when joining mid-song. No duration or seek bar is guessed. Both online options below can use the parsed artist and title, including a second check in reverse order after a miss. Turn both off to keep these fields local.
+
+For Windows media sessions, Kubost rechecks thumbnail bytes when metadata changes, retries stale art twice and filters app icons. A music note stands in for missing or rejected art.
 
 - **Real-time synced lyrics** starts **off**. Enable it to look up the track and artist through LRCLIB, including duration when available. Lyrics need a usable Windows timeline and a matching timed result.
 - **Online album art fallback** starts **on**. If no valid local cover arrives after 750 ms, Kubost can send the artist and title to iTunes Search, then Deezer if necessary. Only a closely matched result with a valid image is used.
@@ -102,11 +110,11 @@ Kubost stores up to 250 lyric entries and 200 cover entries under `%APPDATA%\kub
 Use stable Rust with the Windows MSVC toolchain, Visual Studio C++ build tools and a Windows SDK. The SDK resource compiler embeds the executable icon when available. A missing compiler leaves the runtime icons available.
 
 ```powershell
-cargo build --release --offline --target-dir target/phase3b-release
-.\target\phase3b-release\release\kubost.exe
+cargo build --release --offline --target-dir target/phase4-release
+.\target\phase4-release\release\kubost.exe
 ```
 
-Offline builds require the crates in `Cargo.lock` to be present in the local Cargo cache. To populate a fresh cache on a connected build machine, run `cargo fetch --locked` once. Its UI uses Rust, Win32, DirectComposition, Direct2D, DirectWrite and Taffy.
+Offline builds require the crates in `Cargo.lock` to be present in the local Cargo cache. To populate a fresh cache on a connected build machine, run `cargo fetch --locked` once. Its UI uses Rust, Win32, Windows.UI.Composition, DirectComposition, Direct2D, DirectWrite and Taffy.
 
 ## Local data
 

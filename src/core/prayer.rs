@@ -9,7 +9,6 @@ pub struct Prayer {
     pub time: i32,
     pub remaining: i32,
     pub progress: f32,
-    pub orb: f32,
     pub arrival: Option<usize>,
 }
 pub fn hhmm(minute: i32) -> String {
@@ -107,11 +106,6 @@ impl Prayer {
             today[idx - 1]
         };
         let progress = ((minute - start) as f32 / (end - start).max(1) as f32).clamp(0., 1.);
-        let orb = match idx {
-            0 => 0.,
-            5 => 1.,
-            _ => (idx as f32 - 1. + progress) / 4.,
-        };
         Some(Self {
             today,
             next: idx % 5,
@@ -119,7 +113,6 @@ impl Prayer {
             time: end.rem_euclid(1440),
             remaining: end - minute,
             progress,
-            orb,
             arrival: today.iter().position(|m| *m == minute),
         })
     }
@@ -157,9 +150,7 @@ mod tests {
         assert_eq!(at(20000, 1439).remaining, at(20001, 0).remaining + 1);
         for m in 0..1440 {
             let p = at(20000, m);
-            assert!(
-                (0.0..=1.).contains(&p.progress) && (0.0..=1.).contains(&p.orb) && p.remaining > 0
-            )
+            assert!((0.0..=1.).contains(&p.progress) && p.remaining > 0)
         }
         assert_eq!(countdown(434), "in 7 h 14 min");
         assert_eq!(countdown(7), "in 7 min");

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.0 · Phase 4
+
+- Replaced rectangular window blur with a composition backdrop clipped to the animated shell, a lighter glass veil and a shared foreground mask.
+- Prefer playing sessions across Windows media controls. Recognize eligible title-based players on the default audio output with a two-second silence hold, targeted controls and one reversed metadata check after a miss.
+- Replaced the Prayer arch with the blue Midnight Astrolabe and five aligned schedule rows. After Isya, show the next day’s Subuh.
+- Added isolated clip, player and prayer fixtures and independent CPU observation. Build under `target/phase4-release`. No new external package was added.
+
 ## 1.3.0 · Phase 3B
 
 - Added Live after Prayer and a seventh Control Panel page with separate USB, Caps Lock, Bluetooth and coding agent switches.

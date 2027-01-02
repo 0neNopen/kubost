@@ -4,7 +4,15 @@ Security fixes target the latest 1.x release. Use the repository’s private vul
 
 Include the affected version, Windows build, impact, reproduction steps with disposable files and any proposed fix in the private report.
 
-## Live in 1.3.0
+## Glass and music in 1.4.0
+
+The GPU clips the composition backdrop and foreground to the shell. No desktop image is read or saved. Tests only read the probe’s render targets and installed geometry.
+
+When no Windows media session is playing, the music worker can inspect default-output audio sessions. It uses a process snapshot for executable names, a peak meter and eligible visible window captions. It does not record audio, open target processes, inject code or store raw captions. The caption filter rejects paths, URLs, controls and common non-player processes. Title detection is heuristic. A misidentified artist or track may reach the enabled online services. Turn off **Online album art fallback** and **Real-time synced lyrics** to keep all music metadata local.
+
+Playback commands target the selected player after verifying its window owner. A failed post can fall back to a media key only if that player already has focus. Tests dispatch no real commands. Use synthetic captions and session transitions only.
+
+## Live
 
 The CLI sends a maximum 4 KiB message to a window on the interactive desktop using Windows same-logon memory protection. Other processes in the same logon can send or impersonate status updates. Treat on-screen text as untrusted. No Live message can request ejection, media control, file launch or command execution. This channel opens no socket. Command lines can be visible to other software and shell history. Keep prompts, tokens, paths and personal data out of titles, details and summaries.
 
@@ -12,7 +20,7 @@ Monitoring starts enabled. Only explicitly supplied status drops under `%APPDATA
 
 The optional raw keyboard sink inspects only the virtual key needed to recognize Caps Lock, discards other input immediately and unregisters on disable. No input history is kept. Hardware reads and safe ejection run on a worker. Close open files before using Eject. A busy result means removal was not confirmed. Check Windows before unplugging a device.
 
-Use the isolated probe under `target/phase3b-release` for review. It uses synthetic hardware, media and agent data with its own window and temporary directory.
+Use the isolated probe under `target/phase4-release` for review. It uses synthetic hardware, media and agent data with its own window and temporary directory.
 
 ## Local trust boundaries
 

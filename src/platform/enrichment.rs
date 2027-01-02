@@ -97,6 +97,7 @@ fn artist_tokens(artist: &str) -> Vec<String> {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct Query {
+    external: bool,
     title: String,
     artist: String,
     duration: Option<u64>,
@@ -113,6 +114,7 @@ impl Query {
             return Self::default();
         }
         Self {
+            external: m.external,
             title: m.title.clone(),
             artist: m.artist.clone(),
             duration: m.timeline.map(|(_, ms)| ms),
@@ -122,6 +124,12 @@ impl Query {
     }
     fn key(&self) -> String {
         let pair = format!("{}\0{}", normalized(&self.artist), normalized(&self.title));
+        // A fallback miss covers both orders. Keep it separate from exact SMTC keys.
+        let pair = if self.external {
+            format!("window\0{pair}")
+        } else {
+            pair
+        };
         format!("{:016x}", fnv(pair.as_bytes()))
     }
     fn score(&self, title: &str, artist: &str, duration: Option<f64>) -> Option<i64> {
@@ -191,6 +199,16 @@ enum Lookup<T> {
     Hit(T),
     Absent,
     Unavailable,
+}
+fn ordered<T>(q: &Query, mut lookup: impl FnMut(&Query) -> Lookup<T>) -> Lookup<T> {
+    match lookup(q) {
+        Lookup::Absent if q.external && !q.title.eq_ignore_ascii_case(&q.artist) => {
+            let mut swapped = q.clone();
+            std::mem::swap(&mut swapped.artist, &mut swapped.title);
+            lookup(&swapped)
+        }
+        other => other,
+    }
 }
 fn lrc(q: &Query, v: &Value) -> Option<(i64, String)> {
     let score = q.score(
@@ -471,7 +489,7 @@ impl Worker {
                 let text = if let Some(text) = cached {
                     text
                 } else {
-                    match lookup_lyrics(&q, &mut get) {
+                    match ordered(&q, |order| lookup_lyrics(order, &mut get)) {
                         Lookup::Hit(text) if current() => {
                             self.lyrics.save(&key, text.as_bytes());
                             text
@@ -507,7 +525,7 @@ impl Worker {
             let image = match cached {
                 Lookup::Hit(p) => Some(p),
                 Lookup::Absent => None,
-                Lookup::Unavailable => match lookup_art(&q, &mut get) {
+                Lookup::Unavailable => match ordered(&q, |order| lookup_art(order, &mut get)) {
                     Lookup::Hit((data, p)) if current() => {
                         self.art.save(&key, &data);
                         Some(p)
@@ -639,7 +657,56 @@ mod tests {
             duration: Some(120000),
             lyrics: true,
             art: true,
+            external: false,
         }
+    }
+    #[test]
+    fn only_external_misses_retry_in_reverse_and_transport_errors_do_not() {
+        for external in [false, true] {
+            let q = Query {
+                external,
+                ..query()
+            };
+            let mut calls = 0;
+            let result = ordered(&q, |p| {
+                calls += 1;
+                if p.title == q.artist && p.artist == q.title {
+                    Lookup::Hit(())
+                } else {
+                    Lookup::Absent
+                }
+            });
+            assert_eq!(matches!(result, Lookup::Hit(_)), external);
+            assert_eq!(calls, if external { 2 } else { 1 });
+            for hit in [false, true] {
+                let mut n = 0;
+                ordered(&q, |_| {
+                    n += 1;
+                    if hit {
+                        Lookup::Hit(1)
+                    } else {
+                        Lookup::Unavailable
+                    }
+                });
+                assert_eq!(n, 1);
+            }
+        }
+        let mut q = query();
+        let original = q.key();
+        q.external = true;
+        assert_ne!(original, q.key());
+        let mut count = 0;
+        let reply = ordered(&q, |order| {
+            count += 1;
+            lookup_lyrics(order, &mut |_, path| {
+                if path.starts_with("/api/search") {
+                    return Reply::Body(b"[]".to_vec());
+                }
+                Reply::Body(serde_json::to_vec(&json!({"trackName":q.artist,"artistName":q.title,"duration":120,"syncedLyrics":"[00:00.00]Fixture"})).unwrap())
+            })
+        });
+        assert_eq!(count, 2);
+        assert!(matches!(reply, Lookup::Hit(_)));
     }
     #[test]
     fn strict_matching_and_https_art_hosts() {
@@ -672,6 +739,7 @@ mod tests {
             duration: Some(208_000),
             lyrics: true,
             art: true,
+            external: false,
         };
         let itunes_feat = json!({"results":[
             {"trackName":"Mantan Terindah (Live)","artistName":"Yovie Widianto","trackTimeMillis":208000,"artworkUrl100":"https://a.mzstatic.com/live/100x100bb.jpg"},

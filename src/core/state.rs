@@ -11,6 +11,8 @@ pub const BOOT: u64 = 1350;
 pub const NEVER: u64 = u64::MAX;
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct MediaState {
+    /// Window-derived metadata has no native position or duration.
+    pub external: bool,
     pub title: String,
     pub artist: String,
     pub is_playing: bool,
@@ -610,7 +612,7 @@ impl State {
         }
         let orb = if mode == Mode::Expanded(Tab::Prayer) {
             self.orb.drive(
-                self.sky.prayer.as_ref().map_or(0., |p| p.orb),
+                self.sky.prayer.as_ref().map_or(0., |p| p.progress),
                 now,
                 680,
                 &mut due,

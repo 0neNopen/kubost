@@ -1,5 +1,6 @@
 use super::{
-    layout::{Hit, HEIGHT, WIDTH},
+    glass_effect::Desktop,
+    layout::Hit,
     notch::{self, Scene},
     renderer::Renderer,
 };
@@ -24,9 +25,10 @@ use windows::{
     },
 };
 
-/// UI-thread owner of the DComp target and bounded CPU copies for device loss.
+/// UI-thread owner of the desktop composition target and bounded CPU copies for device loss.
 pub struct Ribbon {
     pub gpu: Option<Renderer>,
+    desktop: std::rc::Rc<Desktop>,
     pub window: Window,
     pub state: State,
     pub shelf: Shelf,
@@ -43,6 +45,8 @@ pub struct Ribbon {
     progress: u64,
     trim_at: u64,
     last_trim: Option<u64>,
+    media_initialized: bool,
+    glass_initialized: bool,
 }
 impl Ribbon {
     pub fn create(
@@ -57,9 +61,11 @@ impl Ribbon {
         let mut state = State::new(cfg, seed);
         state.night = status.night();
         state.battery(0, status.battery, status.charging);
-        let gpu = Renderer::new(window.hwnd, WIDTH, HEIGHT, scale, false)?;
+        let desktop = std::rc::Rc::new(Desktop::new(window.hwnd)?);
+        let gpu = Renderer::overlay(window.hwnd, scale, desktop.clone())?;
         Ok(Self {
             gpu: Some(gpu),
+            desktop,
             window,
             state,
             shelf,
@@ -76,6 +82,8 @@ impl Ribbon {
             progress: 0,
             trim_at: 1750,
             last_trim: None,
+            media_initialized: false,
+            glass_initialized: false,
         })
     }
     /// Coalesce close events. If a trim just ran, defer rather than discard the request.
@@ -86,7 +94,7 @@ impl Ribbon {
         self.gpu = None;
         self.scale = scale;
         self.window.place(scale)?;
-        let mut gpu = Renderer::new(self.window.hwnd, WIDTH, HEIGHT, scale, false)?;
+        let mut gpu = Renderer::overlay(self.window.hwnd, scale, self.desktop.clone())?;
         for (key, (w, h, bytes)) in &self.images {
             gpu.upload(key.clone(), *w, *h, bytes)?;
         }
@@ -133,19 +141,25 @@ impl Ribbon {
         self.status = status;
     }
     pub fn track(&mut self, now: u64, m: MediaState) {
-        let identity = (&m.title, &m.artist, m.has_session)
+        let identity = (&m.title, &m.artist, m.has_session, m.external)
             != (
                 &self.media.title,
                 &self.media.artist,
                 self.media.has_session,
+                self.media.external,
             );
         if identity {
             self.state.new_track(now);
         }
-        // A newly opened session brings in image codecs, text and media pages.
-        // Coalesce their release with startup/panel trims, never per lyric or skip.
         if m.has_session && !self.media.has_session {
-            self.request_trim(now);
+            // The very first session brings in codecs and a new set of font
+            // pages even if glass just settled. Later sessions share the cooldown.
+            if self.media_initialized {
+                self.request_trim(now);
+            } else {
+                self.media_initialized = true;
+                self.trim_at = now + 800;
+            }
         }
         self.state.playback(now, m.is_playing);
         if self.state.mode == Mode::Expanded(Tab::Music)
@@ -153,7 +167,18 @@ impl Ribbon {
         {
             self.dirty = true;
         }
-        self.state.lyrics.timeline = m.timeline;
+        // A render stream has no transport position. Anchor LRC to first sound
+        // and freeze at pause. Never show this estimate as a native seek bar.
+        self.state.lyrics.timeline = if m.external {
+            Some(
+                self.state
+                    .lyrics
+                    .position(now, self.media.is_playing)
+                    .unwrap_or((0, u64::MAX)),
+            )
+        } else {
+            m.timeline
+        };
         self.state.lyrics.updated = now;
         let changed = m.thumbnail_key != self.media.thumbnail_key;
         self.dirty |= identity || self.media.is_playing != m.is_playing || changed;
@@ -174,8 +199,13 @@ impl Ribbon {
             .map_or(NEUTRAL, |(_, _, data)| accent(data));
     }
     pub fn snapshot(&mut self, f: &Frame, now: u64, capture: bool) -> Result<Vec<u8>> {
+        if f.slide >= 1. || f.h < 0.5 {
+            self.desktop.hide()?;
+        }
         let mut media = self.media.clone();
-        media.timeline = self.state.lyrics.position(now, media.is_playing);
+        if !media.external {
+            media.timeline = self.state.lyrics.position(now, media.is_playing);
+        }
         let scene = Scene {
             frame: f,
             status: &self.status,
@@ -211,6 +241,14 @@ impl Ribbon {
         }
         let frame = self.state.step(now, idle);
         let mode = self.state.mode;
+        if frame.glass && !self.glass_initialized {
+            // Effect compilation is one-time work. Re-enabling glass reuses
+            // the graph and must not cause repeated working-set trims.
+            self.glass_initialized = true;
+            if self.last_trim.is_some() {
+                self.trim_at = now + 800;
+            }
+        }
         if mode != prior {
             if matches!(prior, Mode::Expanded(_)) {
                 self.request_trim(now);
@@ -225,6 +263,7 @@ impl Ribbon {
             }
             self.disabled = hidden;
         }
+        self.desktop.set_hidden(hidden)?;
         if hidden && frame.slide >= 1. {
             if self.shown {
                 self.window.show(false);
@@ -239,7 +278,7 @@ impl Ribbon {
         }
         let position = self.state.lyrics.position(now, self.media.is_playing);
 
-        if mode == Mode::Expanded(Tab::Music) && frame.band == 0. {
+        if mode == Mode::Expanded(Tab::Music) && frame.band == 0. && !self.media.external {
             if let Some((ms, total)) = position {
                 self.dirty |= self.progress != ms / 1000;
                 if self.media.is_playing && ms < total {
@@ -288,5 +327,60 @@ impl Ribbon {
             }
         }
         Ok(due)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn installed_composition_clip_has_no_pixels_outside_shell() -> Result<()> {
+        let _ole = crate::platform::window::Ole::init()?;
+        let mut r = Ribbon::create(
+            Config::default(),
+            Status {
+                clock: "09:41".into(),
+                battery: Some(68),
+                charging: false,
+            },
+            Shelf::default(),
+            1,
+            1.5,
+            true,
+        )?;
+        let mut frame = r.state.step(2000, 0);
+        frame.glass = true;
+        for (w, h, floating, top, lean, slide) in [
+            (156., 32., 0., 0., 0., 0.),
+            (156., 32., 1., 7., 0., 0.),
+            (104., 11., 0., 0., 0., 0.),
+            (118., 10., 1., 4., 0., 0.),
+            (460., 206., 0., 0., 4., 0.),
+            (460., 224., 1., 7., -4., 0.35),
+        ] {
+            frame.w = w;
+            frame.h = h;
+            frame.floating = floating;
+            frame.top = top;
+            frame.slide = slide;
+            frame.lean = lean;
+            frame.panel = if h > 100. { 1. } else { 0. };
+            let data = r.snapshot(&frame, 2000, true)?;
+            assert_eq!(
+                r.gpu.as_mut().unwrap().check_glass_mask(&frame, &data)?,
+                0,
+                "{w} × {h}"
+            );
+        }
+        r.desktop.set_hidden(true)?;
+        r.snapshot(&frame, 2000, true)?;
+        assert!(!r.desktop.is_visible());
+        r.desktop.set_hidden(false)?;
+        r.snapshot(&frame, 2000, true)?;
+        assert!(r.desktop.is_visible());
+        frame.glass = false;
+        r.snapshot(&frame, 2000, true)?;
+        assert!(!r.desktop.is_visible());
+        Ok(())
     }
 }

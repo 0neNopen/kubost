@@ -1,4 +1,4 @@
-# Kubost 1.3.0 design system
+# Kubost 1.4.0 design system
 
 ## Surface and spacing
 
@@ -22,7 +22,7 @@ Use Segoe UI with semibold emphasis, tabular numerals, single-line clipping and 
 
 Floating sits at y = 7 with radius 16 compact and 24 expanded. Its maximized capsule sits at y = 4 with radius 5 and height 10. Preserve the 104 or 118 width and scale the native input region along with the drawing. The contact shadow disappears in the sliver. Keep the ribbon on the exact lower curve in both shapes.
 
-Layer the Liquid Glass material over native backdrop blur when possible. Use a refractive gradient with a darker text zone, a 38–46% smoke layer, a white 24% contour and a Fresnel highlight. Brighten secondary text. Track horizontal movement with a localized radial glint. Use partially transparent Direct2D drawing on WARP and inspect against white and dark backgrounds.
+Keep the base Liquid Glass veil at 31% smoke over a 14 DIP balanced blur with 1.12 saturation. Use 42% for offscreen or unavailable effects. Draw a 30% white contour, a brighter top Fresnel edge and a localized glint. Add contrast at the glyphs and under colored information. Clip every pass, including the rim, to the same Direct2D path as the compositor backdrop. Check the ears, both slivers and the floating gap on light and dark fixtures.
 
 ## Expanded navigation and sky
 
@@ -32,7 +32,9 @@ Use a white QR card with four clear modules and whole-pixel module pitch at rest
 
 Place the weather reading and Celsius range left of a layered vector sky. Warm rays and sunglasses mark clear days. A crescent and stars mark clear nights. Cloud layers soften into fog. Diagonal rain splashes on the lip while Kubo carries an umbrella. Storms add a short electric glint. End motion at a stable pose.
 
-Place the next prayer, sky-blue city, time, countdown and progress to the left of a 9% white divider. Use a 26-unit name and a 3-unit progress line. Draw a sine arch with five milestones, a transparent blue sky fill and a luminous ivory orb. Blend #38BDF8 through #3B82F6 to #818CF8. Interpolate the orb between neighboring times. Use a gold and emerald rim for the advance reminder.
+**Midnight Astrolabe** pairs a circular dial with five 220 × 23 DIP schedule strips at a 27 DIP pitch. Use a 54 DIP radius, sapphire halo, a 14% ice-blue hairline and 24 ticks. Sweep clockwise from 12 through #2563EB, #38BDF8 and #BAE6FD to a luminous #F0F9FF orb. Stop moving when the minute transition settles.
+
+Center NEXT or TOMORROW, the bold prayer name, sky-blue tabular time and cool countdown inside the dial. Keep the city below it, clear of the dots. Use dim slate for elapsed rows, hollow azure dots for future rows and a luminous cyan dot for the next. Its capsule fades from #1E3A8A at 45% to #0284C7 at 30% with a one-pixel #38BDF8 rim at 55%. On both materials use white and ice-blue for the active name and right-aligned time.
 
 ## Horizon Power Edge
 

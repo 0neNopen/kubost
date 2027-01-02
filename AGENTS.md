@@ -4,15 +4,17 @@ Kubost is an MIT-licensed, offline-capable Windows 11 Dynamic Notch written in R
 
 ## Working tree and host
 
-1. Inspect `git status --short --branch` and `git rev-parse HEAD main` before editing. Branch new work from local main. Continue on the assigned feature branch when it already exists. Phase 3B (1.3.0) lives on `feat/phase3b-live-pills-agents` at base `189a141`.
+1. Inspect `git status --short --branch` and `git rev-parse HEAD main` before editing. Branch new work from local main. Continue on the assigned feature branch when it already exists. Phase 4 (1.4.0) starts on `feat/phase4-glass-media-astrolabe` at base `44b861d`.
 2. Preserve existing work, including untracked source files. Leave changes unstaged and uncommitted for the lead reviewer. Never edit main, commit, push, merge, rebase or discard another contributor’s changes.
-3. Leave other running apps, the real roaming profile, Registry Run values, taskbar visibility and system animation preferences alone. Never launch the normal executable for automated verification. Build releases under `target/phase3b-release`.
+3. Leave other running apps, the real roaming profile, Registry Run values, taskbar visibility and system animation preferences alone. Never launch the normal executable for automated verification. Build releases under `target/phase4-release`.
 4. Use temporary directories, synthetic data, the offscreen probe and PID-scoped observations. Capture only Kubost’s own render targets. Do not send real commands to players, launch files, register sign-in, interact with third-party drop targets or capture the desktop during tests. Let the probe clean up its own disposable files, windows, workers and COM objects.
 
 ## Product and visual scope
 
 - Use the locked native stack. Keep Windows bindings at 0.62 and Taffy at 0.7. Retain offline builds. Avoid new crates. Use Win32, DirectComposition, Direct2D, DirectWrite and native OLE. No WebView2, Electron, DLL injection or new networking crates. Only the music and sky workers may use native WinHTTP. Keep tests, Clippy and the isolated probe offline with synthetic fixtures. Never query live providers during verification.
-- Default to attached Sculpted Obsidian at y = 0 with concave ears. Support an independent floating capsule 7 DIP down and translucent Liquid Glass. Keep native blur optional and support software rendering without capturing the desktop. Keep color semantic. Avoid generic AI styling, neon outlines, rainbow gradients, widgets, unrelated dashboard metrics and paywalls.
+- Default to attached Sculpted Obsidian at y = 0 with concave ears. Support an independent floating capsule 7 DIP down and translucent Liquid Glass. Use Windows.UI.Composition for the overlay. Clip its backdrop and all glass paint to the same animated path. Retain a translucent fallback on WARP. Never capture the desktop or apply blur to the entire window.
+- Prefer a playing SMTC session across all sessions. Use WASAPI only when no SMTC session is playing. Keep the endpoint event-driven and stop periodic peak checks on inactivity. Test with synthetic session states, captions and provider replies. Never send real transport commands in tests.
+- Keep the Midnight Astrolabe dial, city, five schedule strips, header and navigation clear of one another. Test tomorrow’s Subuh against the next day. Keep color semantic. Avoid generic AI styling, neon outlines, rainbow gradients, widgets, unrelated dashboard metrics and paywalls.
 - Center the 24-hour clock. Render the **Horizon Power Edge** as a filled **Beveled Diving Ribbon**. Follow the shell from bottom center through 79.2° of both lower corners. Taper the 2.2 DIP core to zero along the surface normal over the final `min(14, span × 0.38)` DIPs on each side. Fade the tips and the 7% white track. Clip paired sweeps and heartbeats to the same geometry. The compact pill omits the host battery percentage. Bluetooth alerts may show a peripheral percentage. The expanded header has five fractional ticks. Exact charge belongs in Control Panel → Appearance.
 - External power or full is emerald. Discharging at 20–99% is silver, 11–19% amber and 0–10% coral. Disable burst deadlines when `power_animations` is false. Compact playback retains the ribbon. At 208 DIP, show art, a gently tinted clock and EQ. Headphone Kubo replaces the clock after stillness. A timed line takes priority in a 356 DIP layout. The expanded Music tab grows to 224 DIP for two lyric rows.
 - Use Normal, Maximized and Fullscreen on the primary monitor. A maximized captioned window always wins over fullscreen geometry. Ignore cloaked, invisible, minimized and shell windows. Preserve the last classification on own focus. The Stealth Bezel Sliver is 104 × 11 DIP or 118 × 11 during playback. Keep the native region within the lip. Use 1.9 DIP of ribbon, no text and no companion. Hover respects dwell. Click and drag expand directly.
@@ -26,7 +28,7 @@ Kubost is an MIT-licensed, offline-capable Windows 11 Dynamic Notch written in R
 - Automatic city detection, weather, weather effects and local prayer calculation start enabled. Protect IP-derived location and forecast caches. Automatic lookup uses a six-hour interval, weather 30 minutes. Manual selection and the prayer calculation must work without network access. Use the city time zone, Kemenag RI by default and a ten-minute reminder. Keep the alternate methods selectable.
 - Live uses four independent default-on switches. Handle volume changes from WM_DEVICECHANGE, never poll for USB or Bluetooth and keep device I/O off the UI thread. Use RIDEV_INPUTSINK only while the Caps Lock switch is enabled. Ignore other keys inside the message loop. Never hook global input, log keystrokes, inject code or open other app processes.
 - Keep Live notifications local to the desktop logon. Accept bounded, sanitized status messages only. Never read agent histories, log message contents or execute hooks. Tests use temporary directories and send WM_COPYDATA only to the isolated probe HWND. Never eject real hardware or control a real player during verification.
-- Keep all release artifacts including the probe under `target/phase3b-release`. Keep verification offline and all captures outside the repository.
+- Keep all release artifacts including the probe under `target/phase4-release`. Keep verification offline and all captures outside the repository.
 
 ## Module map
 
@@ -45,7 +47,7 @@ Kubost is an MIT-licensed, offline-capable Windows 11 Dynamic Notch written in R
 
 ## Zero-waste scheduling
 
-Target zero redraws and 0 ms measured CPU between bursts and while fullscreen-hidden. Block in the message pump until an event or the next deadline. Use 16 ms updates only for visible motion. Never introduce continuous 60 fps idle polling or global keyboard or mouse hooks. Use `GetLastInputInfo` for stillness with a 250 ms wake check during rest. Keep the Escape check scoped to the open Shelf. A static lyric line requests only the next boundary, plus 220 ms for the transition. Keep the EQ and progress still between lines. Preserve independent power, input and clock deadlines. End every burst at an exact resting frame. Keep ambient weather bursts finite and suppress them on the maximized strip and hidden notch. Liquid Ripple runs for 480 ms. The QR and focus countdowns only need changes at second boundaries. A paused timer has no deadline. Fullscreen hiding leaves only nonvisual deadlines such as timer completion and working-status expiry. The clock and playback yield to a brief live alert. Release the Control Panel target and its deadlines on close. Keep the settled compact working set below 16 MiB. Report counter resolution, timing windows, trim behavior and any nonzero readings.
+Target zero redraws and 0 ms measured CPU between bursts and while fullscreen-hidden. Block in the message pump until an event or the next deadline. Use 16 ms updates only for visible motion. Never introduce continuous 60 fps idle polling or global keyboard or mouse hooks. Use `GetLastInputInfo` for stillness with a 250 ms wake check during rest. Keep the Escape check scoped to the open Shelf. A static lyric line requests only the next boundary, plus 220 ms for the transition. Keep the EQ and progress still between lines. Preserve independent power, input and clock deadlines. End every burst at an exact resting frame. Keep ambient weather bursts finite and suppress them on the maximized strip and hidden notch. Liquid Ripple runs for 480 ms. The QR and focus countdowns only need changes at second boundaries. A paused timer has no deadline. Fullscreen hiding leaves only nonvisual deadlines such as timer completion and working-status expiry. The clock and playback yield to a brief live alert. Release the Control Panel target and its deadlines on close. Keep the settled compact working set below 16 MiB. Report counter resolution, timing windows, trim behavior and any nonzero readings. Record both independent observer and full in-process CPU deltas across the 16 quiet samples.
 
 ## Quality gates
 
@@ -55,7 +57,7 @@ Run from the root using a populated Cargo cache. Preserve WARP compatibility on 
 cargo fmt --check
 cargo clippy --offline --all-targets -- -D warnings
 cargo test --offline
-cargo build --release --offline --target-dir target/phase3b-release
+cargo build --release --offline --target-dir target/phase4-release
 git diff --check
 ```
 

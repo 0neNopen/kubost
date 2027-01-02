@@ -26,26 +26,16 @@ pub struct Scene<'a> {
     pub drag: bool,
 }
 
-pub fn draw(c: &mut Canvas, s: &Scene) -> Result<()> {
-    draw_at(c, s, (0., 0.), 1.)
-}
-pub(super) fn draw_at(c: &mut Canvas, s: &Scene, origin: (f32, f32), scale: f32) -> Result<()> {
-    let f = s.frame;
-    if f.h < 0.5 || f.slide >= 1. {
-        return Ok(());
-    }
-    c.transform(
-        origin.0,
-        origin.1 + (f.top - f.slide * (f.h + f.top)) * scale,
-        scale,
-    );
-    c.translucent = f.glass;
+pub(super) fn silhouette(
+    c: &Canvas,
+    f: &Frame,
+) -> Result<windows::Win32::Graphics::Direct2D::ID2D1PathGeometry> {
     let left = CX - f.w / 2.;
     let right = CX + f.w / 2.;
     let h = f.h;
     let (ear, r, top) = shell(f);
     let k = 0.552285;
-    let shell = c.path((left - ear + top, 0.), true, |p| {
+    c.path((left - ear + top, 0.), true, |p| {
         curve(
             p,
             (left + (top - ear) * (1. - k), 0.),
@@ -63,8 +53,43 @@ pub(super) fn draw_at(c: &mut Canvas, s: &Scene, origin: (f32, f32), scale: f32)
             (right + (ear - top) * (1. - k), 0.),
             (right + ear - top, 0.),
         );
-    })?;
-    if f.floating > 0.8 && h > 14. {
+    })
+}
+pub fn draw(c: &mut Canvas, s: &Scene) -> Result<()> {
+    draw_at(c, s, (0., 0.), 1.)
+}
+pub(super) fn draw_at(c: &mut Canvas, s: &Scene, origin: (f32, f32), scale: f32) -> Result<()> {
+    let f = s.frame;
+    if f.h < 0.5 || f.slide >= 1. {
+        return Ok(());
+    }
+    c.transform(
+        origin.0,
+        origin.1 + super::glass_effect::offset(f) * scale,
+        scale,
+    );
+    let shell = silhouette(c, f)?;
+    c.surface(f, &shell, |c, live| {
+        draw_surface(c, s, origin, scale, &shell, live)
+    })
+}
+
+fn draw_surface(
+    c: &mut Canvas,
+    s: &Scene,
+    origin: (f32, f32),
+    scale: f32,
+    path: &windows::Win32::Graphics::Direct2D::ID2D1PathGeometry,
+    live: bool,
+) -> Result<()> {
+    let f = s.frame;
+    c.translucent = f.glass;
+    let left = CX - f.w / 2.;
+    let right = CX + f.w / 2.;
+    let h = f.h;
+    let (_, r, _) = shell(f);
+    let k = 0.552285;
+    if !f.glass && f.floating > 0.8 && h > 14. {
         for i in 1..=5 {
             let d = i as f32 * 0.6;
             c.outline(
@@ -77,12 +102,16 @@ pub(super) fn draw_at(c: &mut Canvas, s: &Scene, origin: (f32, f32), scale: f32)
         }
     }
     if f.glass {
-        c.liquid(&shell, h)?;
-        if f.live.overview.is_some() || f.live.pill.is_some() || f.live.compact_clock {
+        c.liquid(path, h, live)?;
+        if f.live.overview.is_some()
+            || f.live.pill.is_some()
+            || f.live.compact_clock
+            || (f.panel > 0. && s.tab == Tab::Prayer)
+        {
             // Preserve the clear outer rim while giving colored status text a dark backing.
             let smoke = rgb(0x050e1b);
             c.linear(
-                &shell,
+                path,
                 (0., 0.),
                 (0., h),
                 &[
@@ -95,15 +124,15 @@ pub(super) fn draw_at(c: &mut Canvas, s: &Scene, origin: (f32, f32), scale: f32)
             )?;
         }
         if let Some(x) = f.glint {
-            c.wash(&shell, (CX + x, 0.), 47., rgb(0xf5faff), 0.165)?;
+            c.wash(path, (CX + x, 0.), 47., rgb(0xf5faff), 0.165)?;
         }
     } else {
-        c.glass(&shell, h)?;
+        c.glass(path, h)?;
     }
     if let Some(weather) = f.sky.weather.filter(|_| f.weather_tab) {
         if f.glass {
             c.wash(
-                &shell,
+                path,
                 (right - 12., 2.),
                 f.w * 0.6,
                 super::sky::tint(weather.mood),
@@ -127,7 +156,7 @@ pub(super) fn draw_at(c: &mut Canvas, s: &Scene, origin: (f32, f32), scale: f32)
             art.center()
         };
         c.wash(
-            &shell,
+            path,
             center,
             if panel > 0. { 128. } else { 54. },
             f.tint,
@@ -158,7 +187,7 @@ pub(super) fn draw_at(c: &mut Canvas, s: &Scene, origin: (f32, f32), scale: f32)
         let ink = rgb(accent(kind, Tone::Success));
         let glow = (PI * t).sin();
         c.stroke(&rim, ink, 0.7 * glow, 1.8);
-        c.wash(&shell, (CX, h + 17.), f.w * 0.54, ink, 0.13 * glow)?;
+        c.wash(path, (CX, h + 17.), f.w * 0.54, ink, 0.13 * glow)?;
     }
     if media > 0. {
         c.stroke(&rim, f.tint, media * f.wash * 0.23, c.px)
@@ -191,11 +220,11 @@ pub(super) fn draw_at(c: &mut Canvas, s: &Scene, origin: (f32, f32), scale: f32)
             super::power::horizon(c, f, r, s.status)?;
         }
         if !timer_edge && f.reminder && f.edge_opacity > 0. {
-            c.wash(&shell, (CX, h + 12.), 86., rgb(0xeabe55), 0.15)?;
+            c.wash(path, (CX, h + 12.), 86., rgb(0xeabe55), 0.15)?;
             c.stroke(&rim, rgb(0xffdb88), 0.54, 1.6);
             for d in [-1., 1.] {
                 c.wash(
-                    &shell,
+                    path,
                     (CX + d * f.w * 0.33, h + 10.),
                     48.,
                     rgb(0x40dfa1),
@@ -302,7 +331,7 @@ pub(super) fn draw_at(c: &mut Canvas, s: &Scene, origin: (f32, f32), scale: f32)
         let zoom = h / (206. + 18. * f.band);
         c.transform(
             origin.0 + CX * (1. - zoom) * scale,
-            origin.1 + (f.top - f.slide * (h + f.top)) * scale,
+            origin.1 + super::glass_effect::offset(f) * scale,
             zoom * scale,
         );
         c.alpha = panel;
@@ -324,13 +353,13 @@ pub(super) fn draw_at(c: &mut Canvas, s: &Scene, origin: (f32, f32), scale: f32)
     }
     c.transform(
         origin.0,
-        origin.1 + (f.top - f.slide * (h + f.top)) * scale,
+        origin.1 + super::glass_effect::offset(f) * scale,
         scale,
     );
     c.alpha = 1.;
     if s.drag {
         c.stroke(&rim, rgb(BLUE), 1., 2.);
-        c.wash(&shell, (CX + f.lean * 32., h + 12.), 110., rgb(BLUE), 0.33)?;
+        c.wash(path, (CX + f.lean * 32., h + 12.), 110., rgb(BLUE), 0.33)?;
     }
     if let Some((x, t)) = f.ripple {
         for side in [-1., 1.] {
@@ -341,8 +370,8 @@ pub(super) fn draw_at(c: &mut Canvas, s: &Scene, origin: (f32, f32), scale: f32)
                 let a = (1. - t).powi(2)
                     * (1. - 0.24 * offset)
                     * (0.8 + 0.2 * (TAU * (t * 3. - offset * 0.25)).cos());
-                c.wash(&shell, (center, h), 34. - offset * 6., rgb(BLUE), a)?;
-                c.wash(&shell, (center, h), 11. - offset * 2., rgb(0x91dfff), a)?;
+                c.wash(path, (center, h), 34. - offset * 6., rgb(BLUE), a)?;
+                c.wash(path, (center, h), 11. - offset * 2., rgb(0x91dfff), a)?;
             }
         }
     }

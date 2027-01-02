@@ -8,7 +8,7 @@ Run these checks from the repository root on Windows 11 after caching the locked
 cargo fmt --check
 cargo clippy --offline --all-targets -- -D warnings
 cargo test --offline
-cargo build --release --offline --target-dir target/phase3b-release
+cargo build --release --offline --target-dir target/phase4-release
 git diff --check
 ```
 

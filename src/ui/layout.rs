@@ -113,12 +113,24 @@ pub const CITY: Rect = rect(46., 56., 191., 22.);
 pub const TEMPERATURE: Rect = rect(46., 80., 193., 56.);
 pub const WEATHER_INFO: Rect = rect(46., 138., 193., 44.);
 pub const WEATHER_SCENE: Rect = rect(244., 54., 205., 130.);
-pub const PRAYER_NAME: Rect = rect(39., 83., 158., 40.);
-pub const PRAYER_TIME: Rect = rect(39., 126., 158., 26.);
-pub const PRAYER_PROGRESS: Rect = rect(39., 167., 153., 3.);
-pub const ARC: Rect = rect(212., 56., 239., 87.);
-pub fn milestone(i: usize) -> Rect {
-    rect(212. + i as f32 * 48., 144., 47., 40.)
+pub const DIAL: Rect = rect(66., 51., 120., 120.);
+pub const ORBIT: f32 = 54.;
+pub const DIAL_LABEL: Rect = rect(95., 76., 62., 13.);
+pub const DIAL_NAME: Rect = rect(82., 89., 88., 24.);
+pub const DIAL_TIME: Rect = rect(93., 114., 66., 17.);
+pub const DIAL_COUNTDOWN: Rect = rect(88., 132., 76., 14.);
+pub const DIAL_CITY: Rect = rect(43., 172., 166., 16.);
+pub const DIAL_DIVIDER: Rect = rect(212., 55., 1., 127.);
+pub fn schedule_row(i: usize) -> Rect {
+    rect(227., 53. + 27. * i as f32, 220., 23.)
+}
+pub fn schedule_fields(i: usize) -> [Rect; 3] {
+    let row = schedule_row(i);
+    [
+        rect(row.x + 10., row.y + 6.5, 10., 10.),
+        rect(row.x + 27., row.y + 1., 111., 21.),
+        rect(row.x + 155., row.y + 1., 60., 21.),
+    ]
 }
 pub const CONTROLS: [(Rect, MediaCommand); 3] = [
     (rect(114., 104., 34., 32.), MediaCommand::Previous),
@@ -396,15 +408,7 @@ mod tests {
             vec![COVER, TITLE, ARTIST, SEEK],
             vec![COVER, TITLE, ARTIST, seek(1.)],
             vec![CITY, TEMPERATURE, WEATHER_INFO, WEATHER_SCENE],
-            vec![
-                PRAYER_NAME,
-                PRAYER_TIME,
-                PRAYER_PROGRESS,
-                ARC,
-                rect(39., 51., 162., 15.),
-                rect(39., 66., 155., 16.),
-                rect(201., 55., 1., 125.),
-            ],
+            vec![DIAL, DIAL_DIVIDER, DIAL_CITY],
         ]
         .into_iter()
         .enumerate()
@@ -421,7 +425,7 @@ mod tests {
                 boxes.extend(LYRIC_ROWS)
             }
             if i == 5 {
-                boxes.extend((0..5).map(milestone))
+                boxes.extend((0..5).map(schedule_row))
             }
             boxes.extend(TABS);
             boxes.extend([
@@ -434,6 +438,50 @@ mod tests {
                 rect(214., if i == 3 { 211. } else { 192. }, 60., 5.),
             ]);
             disjoint(&boxes)
+        }
+    }
+    #[test]
+    fn astrolabe_has_disjoint_labels_rows_arrows_and_page_dots() {
+        let mut boxes = vec![
+            DIAL,
+            DIAL_DIVIDER,
+            DIAL_CITY,
+            GEAR,
+            CLOCK,
+            KUBO,
+            TICKS,
+            BACK,
+            FORWARD,
+            rect(207., 191., 74., 7.),
+        ];
+        boxes.extend(TABS);
+        boxes.extend((0..5).map(schedule_row));
+        disjoint(&boxes);
+        let labels = [DIAL_LABEL, DIAL_NAME, DIAL_TIME, DIAL_COUNTDOWN];
+        disjoint(&labels);
+        let (x, y) = DIAL.center();
+        for r in labels {
+            for xx in [r.x, r.x + r.w] {
+                for yy in [r.y, r.y + r.h] {
+                    assert!((xx - x).hypot(yy - y) < ORBIT - 2.);
+                }
+            }
+        }
+        for i in 0..5 {
+            let fields = schedule_fields(i);
+            disjoint(&fields);
+            let row = schedule_row(i);
+            for field in fields {
+                assert!(
+                    field.x >= row.x
+                        && field.y >= row.y
+                        && field.x + field.w <= row.x + row.w
+                        && field.y + field.h <= row.y + row.h
+                );
+            }
+            if i > 0 {
+                assert_eq!(row.y - schedule_row(i - 1).y - row.h, 4.)
+            }
         }
     }
     #[test]

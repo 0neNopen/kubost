@@ -1,6 +1,8 @@
+use super::glass_effect::Desktop;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    rc::Rc,
 };
 
 use windows::core::{w, Interface, Result, BOOL, HRESULT, PCWSTR};
@@ -47,7 +49,6 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
 
-/// Constructs a `windows_numerics::Vector2` without adding a direct `windows-numerics` dep.
 macro_rules! pt {
     ($p:expr) => {{
         let (x, y) = $p;
@@ -58,7 +59,6 @@ macro_rules! pt {
     }};
 }
 
-/// Constructs an identity `windows_numerics::Matrix3x2` without adding a direct `windows-numerics` dep.
 macro_rules! identity_matrix {
     () => {{
         let mut m = D2D1_LAYER_PARAMETERS1::default().maskTransform;
@@ -92,11 +92,17 @@ impl Drop for TargetLifetime {
     }
 }
 struct Presentation {
-    _dcomp_visual: IDCompositionVisual,
-    _dcomp_target: IDCompositionTarget,
-    dcomp_device: IDCompositionDevice,
+    host: Host,
     swap_chain: IDXGISwapChain1,
     _lifetime: TargetLifetime,
+}
+enum Host {
+    Overlay(Rc<Desktop>),
+    Panel {
+        _dcomp_visual: IDCompositionVisual,
+        _dcomp_target: IDCompositionTarget,
+        dcomp_device: IDCompositionDevice,
+    },
 }
 
 fn create_gpu_resources(
@@ -106,6 +112,7 @@ fn create_gpu_resources(
     height_px: u32,
     dpi_scale: f32,
     warp: bool,
+    desktop: Option<Rc<Desktop>>,
 ) -> Result<GpuResources> {
     let d3d_device = create_d3d11_device(warp)?;
     let dxgi_device: IDXGIDevice = d3d_device.cast()?;
@@ -134,20 +141,28 @@ fn create_gpu_resources(
         let swap_chain =
             unsafe { dxgi_factory.CreateSwapChainForComposition(&d3d_device, &desc, None)? };
 
-        let dcomp_device: IDCompositionDevice = unsafe { DCompositionCreateDevice(&dxgi_device)? };
-        let dcomp_target = unsafe { dcomp_device.CreateTargetForHwnd(hwnd, true)? };
-        let dcomp_visual = unsafe { dcomp_device.CreateVisual()? };
-        unsafe {
-            dcomp_visual.SetContent(&swap_chain)?;
-            dcomp_target.SetRoot(&dcomp_visual)?;
-        }
-
+        let host = if let Some(desktop) = desktop {
+            desktop.attach(&swap_chain, width_px, height_px, dpi_scale)?;
+            Host::Overlay(desktop)
+        } else {
+            let dcomp_device: IDCompositionDevice =
+                unsafe { DCompositionCreateDevice(&dxgi_device)? };
+            let target = unsafe { dcomp_device.CreateTargetForHwnd(hwnd, true)? };
+            let visual = unsafe { dcomp_device.CreateVisual()? };
+            unsafe {
+                visual.SetContent(&swap_chain)?;
+                target.SetRoot(&visual)?;
+            }
+            Host::Panel {
+                _dcomp_visual: visual,
+                _dcomp_target: target,
+                dcomp_device,
+            }
+        };
         LIVE_TARGETS.fetch_add(1, Ordering::Relaxed);
         Some(Presentation {
             _lifetime: TargetLifetime,
-            _dcomp_visual: dcomp_visual,
-            _dcomp_target: dcomp_target,
-            dcomp_device,
+            host,
             swap_chain,
         })
     };
@@ -405,12 +420,32 @@ pub struct Renderer {
 }
 impl Renderer {
     pub fn new(hwnd: HWND, w: f32, h: f32, scale: f32, warp: bool) -> Result<Self> {
+        Self::create(hwnd, w, h, scale, warp, None)
+    }
+    pub(super) fn overlay(hwnd: HWND, scale: f32, desktop: Rc<Desktop>) -> Result<Self> {
+        Self::create(
+            hwnd,
+            super::layout::WIDTH,
+            super::layout::HEIGHT,
+            scale,
+            false,
+            Some(desktop),
+        )
+    }
+    fn create(
+        hwnd: HWND,
+        w: f32,
+        h: f32,
+        scale: f32,
+        warp: bool,
+        desktop: Option<Rc<Desktop>>,
+    ) -> Result<Self> {
         let width = (w * scale).ceil() as u32;
         let height = (h * scale).ceil() as u32;
         let d2d = unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
         let dwrite = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
         let tabular = create_tabular_typography(&dwrite)?;
-        let gpu = create_gpu_resources(hwnd, &d2d, width, height, scale, warp)?;
+        let gpu = create_gpu_resources(hwnd, &d2d, width, height, scale, warp, desktop)?;
         Ok(Self {
             gpu,
             d2d,
@@ -511,6 +546,43 @@ impl Renderer {
             Ok(pixels)
         }
     }
+    /// Drive the clip through WinRT, read its actual geometry back and rasterize it
+    /// at physical resolution. Compare with a separate drawing of the DIP path.
+    pub fn check_glass_mask(
+        &mut self,
+        f: &crate::core::state::Frame,
+        foreground: &[u8],
+    ) -> Result<usize> {
+        let Some(Host::Overlay(d)) = self.gpu.presentation.as_ref().map(|p| &p.host) else {
+            return Err(windows::Win32::Foundation::E_FAIL.into());
+        };
+        let geometry = d.bound_geometry(&self.d2d)?;
+        let scale = self.scale;
+        let mask = self.draw(true, |c| {
+            c.transform(0., 0., 1. / scale);
+            unsafe { c.ctx.FillGeometry(&geometry, c.brush(rgb(WHITE), 1.), None) }
+            Ok(())
+        })?;
+        let reference = self.draw(true, |c| {
+            c.transform(0., super::glass_effect::offset(f), 1.);
+            let shape = super::notch::silhouette(c, f)?;
+            unsafe { c.ctx.FillGeometry(&shape, c.brush(rgb(WHITE), 1.), None) }
+            Ok(())
+        })?;
+        assert_eq!(foreground.len(), reference.len());
+        assert!(mask.as_chunks::<4>().0.iter().any(|p| p[3] == 255));
+        let count = mask
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(reference.as_chunks::<4>().0.iter())
+            .zip(foreground.as_chunks::<4>().0.iter())
+            .filter(|((a, b), paint)| {
+                (b[3] == 0 && (a[3] != 0 || paint[3] != 0)) || (b[3] == 255 && a[3] == 0)
+            })
+            .count();
+        Ok(count)
+    }
     pub fn draw(
         &mut self,
         capture: bool,
@@ -532,6 +604,7 @@ impl Renderer {
             images: &self.images,
             alpha: 1.,
             translucent: false,
+            capture,
             px: 1. / self.scale,
         });
         let end = unsafe { ctx.EndDraw(None, None) };
@@ -545,7 +618,9 @@ impl Renderer {
         if let Some(p) = &self.gpu.presentation {
             unsafe {
                 p.swap_chain.Present(1, DXGI_PRESENT(0)).ok()?;
-                p.dcomp_device.Commit()?;
+                if let Host::Panel { dcomp_device, .. } = &p.host {
+                    dcomp_device.Commit()?;
+                }
             }
         }
         Ok(pixels)
@@ -561,6 +636,7 @@ pub struct Canvas<'a> {
     images: &'a HashMap<PathBuf, Image>,
     pub alpha: f32,
     pub translucent: bool,
+    capture: bool,
     pub px: f32,
 }
 impl Canvas<'_> {
@@ -718,24 +794,58 @@ impl Canvas<'_> {
         }
         Ok(())
     }
-    pub fn liquid(&self, path: &ID2D1PathGeometry, h: f32) -> Result<()> {
-        // Clear refractive smoked-glass veil (~38-42% opacity) over native
-        // Windows 11 acrylic backdrop blur: keeps crisp white legibility while
-        // preserving genuinely translucent depth and specular Fresnel edges.
+    pub fn surface(
+        &mut self,
+        f: &crate::core::state::Frame,
+        path: &ID2D1PathGeometry,
+        draw: impl FnOnce(&mut Self, bool) -> Result<()>,
+    ) -> Result<()> {
+        let live = match self.gpu.presentation.as_ref().map(|p| &p.host) {
+            Some(Host::Overlay(d)) => d.update(f, path)? && !self.capture,
+            _ => false,
+        };
+        if !f.glass {
+            return draw(self, false);
+        }
+        // Clip even the outside half of the rim, glints and transition content.
+        let geometry = path.cast()?;
+        let mut layer = D2D1_LAYER_PARAMETERS1 {
+            contentBounds: D2D_RECT_F {
+                left: -1e5,
+                top: -1e5,
+                right: 1e5,
+                bottom: 1e5,
+            },
+            geometricMask: std::mem::ManuallyDrop::new(Some(geometry)),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: identity_matrix!(),
+            opacity: 1.,
+            ..Default::default()
+        };
+        unsafe {
+            self.ctx.PushLayer(&layer, None);
+            std::mem::ManuallyDrop::drop(&mut layer.geometricMask);
+        }
+        let result = draw(self, live);
+        unsafe { self.ctx.PopLayer() }
+        result
+    }
+    pub fn liquid(&self, path: &ID2D1PathGeometry, h: f32, live: bool) -> Result<()> {
+        let smoke = if live { 0.31 } else { 0.42 };
         self.linear(
             path,
             (0., 0.),
             (0., h),
             &[
                 (0., rgb(0xd8e8ff), 0.24),
-                (0.08, rgb(0x101724), 0.36),
-                (0.5, rgb(0x060b14), 0.42),
-                (0.92, rgb(0x0f1724), 0.38),
+                (0.08, rgb(0x101724), smoke - 0.04),
+                (0.5, rgb(0x060b14), smoke),
+                (0.92, rgb(0x0f1724), smoke - 0.02),
                 (1., rgb(0x9bb4d4), 0.20),
             ],
             false,
         )?;
-        self.stroke(path, rgb(0xffffff), 0.28, 1.);
+        self.stroke(path, rgb(0xffffff), 0.30, 1.);
         self.linear(
             path,
             (0., 0.),
@@ -851,6 +961,19 @@ impl Canvas<'_> {
                         length: wide.len() as u32,
                     },
                 )?;
+            }
+            // Give the glyphs local contrast over light wallpaper without
+            // adding an opaque plate to the entire glass surface.
+            if self.translucent {
+                let d = self.px.max(0.55);
+                for (dx, dy) in [(-d, 0.), (d, 0.), (0., -d), (0., d)] {
+                    self.ctx.DrawTextLayout(
+                        pt!((r.x + dx, r.y + dy)),
+                        &layout,
+                        self.brush(rgb(0x071021), 0.37),
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    );
+                }
             }
             self.ctx.DrawTextLayout(
                 pt!((r.x, r.y)),

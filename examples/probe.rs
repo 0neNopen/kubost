@@ -321,6 +321,7 @@ fn captures(dir: &Path) -> Outcome {
             thumbnail_key: Some(key.into()),
             has_session: true,
             is_playing: true,
+            external: false,
             timeline: Some((86000, 233000)),
         },
     );
@@ -436,6 +437,7 @@ fn captures(dir: &Path) -> Outcome {
     }
     phase_three(dir, &mut r)?;
     phase_three_b(dir, &mut r)?;
+    phase_four(dir, &mut r)?;
     let win = Window::settings()?;
     let mut renderer = Renderer::new(win.hwnd, prefs::W, prefs::H, 2., false)?;
     let panel_status = Status {
@@ -733,6 +735,112 @@ fn ipc_fixtures() -> [Message; 3] {
     ]);
     [agent, notice, fixture(&["--clear-agent", "Codex"])]
 }
+fn phase_four(dir: &Path, r: &mut Ribbon) -> Outcome {
+    for (material, surface) in [
+        (SurfaceMaterial::Obsidian, "obsidian"),
+        (SurfaceMaterial::LiquidGlass, "glass"),
+    ] {
+        for (name, minute, next, tomorrow) in [
+            ("before-subuh", 194, 0, false),
+            ("before-ashar", 806, 2, false),
+            ("after-isya", 1314, 0, true),
+        ] {
+            r.state = State::new(
+                Config {
+                    material,
+                    ..Default::default()
+                },
+                1,
+            );
+            r.state.sky.city = Some(City::curated(0));
+            r.status.clock = kubost::core::prayer::hhmm(minute);
+            r.state
+                .update_prayer(2000, 20005 * 1440 + i64::from(minute) - 420);
+            let p = r.state.sky.prayer.as_ref().unwrap();
+            assert_eq!((p.next, p.tomorrow), (next, tomorrow));
+            if tomorrow {
+                assert_eq!((p.time, p.remaining), (241, 367));
+            }
+            r.state.open(Tab::Prayer);
+            r.state.step(2000, 0);
+            snap(dir, &format!("astrolabe-{surface}-{name}"), r, 2800, 0)?;
+        }
+    }
+    r.status = status();
+    let (title, artist) =
+        media::parse_external_media_title("player.exe", "Harbor, Fixture").unwrap();
+    assert_eq!((&*title, &*artist), ("Harbor", "Fixture"));
+    assert!(media::parse_external_media_title("chrome.exe", "Harbor, Fixture").is_none());
+    r.state = State::new(
+        Config {
+            show_synced_lyrics: true,
+            ..Default::default()
+        },
+        1,
+    );
+    let cover = "media:thumb:synthetic";
+    r.upload(cover.into(), 128, 128, landscape(128, false))?;
+    r.track(
+        2000,
+        MediaState {
+            title,
+            artist,
+            has_session: true,
+            is_playing: true,
+            external: true,
+            thumbnail_key: Some(cover.into()),
+            ..Default::default()
+        },
+    );
+    r.state.lyrics.lines =
+        Lyrics::parse("[00:00.00]Synthetic first line\n[00:05.00]Synthetic next line");
+    r.state.open(Tab::Music);
+    r.state.step(2000, 0);
+    snap(dir, "external-player", r, 2800, 0)?;
+    let mut fixture = r.media.clone();
+    assert!(fixture.timeline.is_none());
+    fixture.is_playing = false;
+    r.track(2900, fixture.clone());
+    assert_eq!(r.state.lyrics.position(6000, false).unwrap().0, 900);
+    fixture.is_playing = true;
+    r.track(6000, fixture);
+    assert_eq!(r.state.lyrics.position(6200, true).unwrap().0, 1100);
+    r.track(6300, Default::default());
+    for (name, w, h, floating, top, lean, slide) in [
+        ("attached", 156., 32., 0., 0., 0., 0.),
+        ("island", 156., 32., 1., 7., 0., 0.),
+        ("sliver", 104., 11., 0., 0., 0., 0.),
+        ("floating-sliver", 118., 10., 1., 4., 0., 0.),
+        ("lean", 460., 206., 0., 0., 4., 0.),
+        ("slide", 460., 224., 1., 7., -4., 0.35),
+    ] {
+        r.state = State::new(Config::default(), 1);
+        let mut frame = r.state.step(2000, 0);
+        frame.glass = true;
+        frame.w = w;
+        frame.h = h;
+        frame.floating = floating;
+        frame.top = top;
+        frame.slide = slide;
+        frame.lean = lean;
+        frame.slim = if h <= 11. { 1. } else { 0. };
+        frame.panel = if h > 100. { 1. } else { 0. };
+        let pixels = r.snapshot(&frame, 2000, true)?;
+        let gpu = r.gpu.as_mut().unwrap();
+        let outside = gpu.check_glass_mask(&frame, &pixels)?;
+        println!("Composition clip {name} outside={outside}");
+        assert_eq!(outside, 0);
+        bitmap(
+            &dir.join(format!("clip-{name}-white.bmp")),
+            &pixels,
+            gpu.width as usize,
+            gpu.width as usize,
+            ((h + top + 6.) * 2.) as usize,
+        )?;
+    }
+    Ok(())
+}
+
 fn phase_three_b(dir: &Path, r: &mut Ribbon) -> Outcome {
     let [agent, notice, _] = ipc_fixtures();
     assert!(Message::parse(&["--notify".into(), "x".repeat(4097)]).is_none());
@@ -1035,8 +1143,8 @@ fn live(stress: bool) -> Outcome {
         measure(&mut r, 49800, 800, "Sliver")?;
         r.state.config.notch_shape = NotchShape::Floating;
         r.state.config.material = SurfaceMaterial::LiquidGlass;
-        pump(&mut r, 55000, 0, 600)?;
-        measure(&mut r, 55600, 600, "FloatingSliver")?;
+        pump(&mut r, 55000, 0, 1500)?;
+        measure(&mut r, 56500, 1500, "FloatingSliver")?;
         r.state.window_state = PrimaryWindowState::Normal;
         let cover = "media:thumb:fixture";
         r.upload(cover.into(), 128, 128, landscape(128, false))?;
@@ -1048,6 +1156,7 @@ fn live(stress: bool) -> Outcome {
                 is_playing: true,
                 title: "Harbor".into(),
                 artist: "Fixture".into(),
+                external: false,
                 timeline: Some((0, 120000)),
             },
         );
@@ -1126,6 +1235,7 @@ fn live(stress: bool) -> Outcome {
                 thumbnail_key: Some(key),
                 has_session: true,
                 is_playing: true,
+                external: false,
                 timeline: Some((86000, 233000)),
             },
         );
